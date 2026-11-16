@@ -443,6 +443,12 @@ stub, a PowerShell extractor you can read, then the release zip as Base64. The e
 SHA-256 before unpacking anything. Download only from the project's release page and compare the file's SHA-256
 (`Get-FileHash <file>`) with that page's `SHA256SUMS.txt`; the ZIP shows every file as it is.
 
+VirusTotal results for v1.0.0 (2026-11-12): the
+[setup BAT](https://www.virustotal.com/gui/file/a3d050480813fc1afb5668613e08f322248ba46f07adb89e6042fa9eed81b860)
+was flagged by 1 of 61 engines (Dr.Web, `BAT.Starter.721`, a generic label for batch files that start other
+programs), and the [ZIP](https://www.virustotal.com/gui/file/5908f5c8d87a278dcae274d8698cba5eca0442444c46cc9fdff6a5fb60959fb6)
+by 0 of 68. If your antivirus blocks the BAT, use the ZIP and its `Install.bat`.
+
 ### Building a release
 
 `installer\Build-UsageMonitorRelease.ps1` writes `dist\` (gitignored): the BAT, the ZIP, `release.json` (version
