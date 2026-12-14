@@ -9,7 +9,7 @@ import { debugJsonPreview, formatDebugLog, jsonKeyPaths, sanitize } from "./debu
 import { extractClaudeAccountLabelFromOrganizations, readClaudeDesktopAccountLabel } from "./claude-account-label.mjs";
 import { ensureSqlite3 } from "./sqlite-tool.mjs";
 import { buildCookieHostConditions, cookieDbFingerprint, createCookieDbCopies, querySessionExpiry, resolveSessionExpiries, sweepStaleTempDirs } from "./firefox-cookie-db.mjs";
-import { chooseGrokUsagePercent, classifyClaudeSubscription, classifyCodexSubscription, classifyGrokBillingSubscription, classifyGrokSubscription, extractClaudeScopedWeeklyLimit, isClaudeNoSubscriptionUsage, parseGrokBillingUsage } from "./usage-classification.mjs";
+import { chooseGrokUsagePercent, chooseGrokWeeklyResetMs, classifyClaudeSubscription, classifyCodexSubscription, classifyGrokBillingSubscription, classifyGrokSubscription, extractClaudeScopedWeeklyLimit, isClaudeNoSubscriptionUsage, parseGrokBillingUsage } from "./usage-classification.mjs";
 import { fetchCliUsage, isAuthRejection, readClaudeCodeLogin, readCodexCliLogin, readGrokCliLogin } from "./cli-credentials.mjs";
 import { firefoxCookieKeys, overallStatusFor, parseProviderPrefs, resolveProviderSource, shouldWriteClaudeProfileKeys } from "./provider-settings.mjs";
 import { ADDON_OUTPUT_KEYS, addonLoadFailureFields, addonOffFields, addonOutputFields, buildAddonContext, loadAddon, runAddon } from "./addon-provider.mjs";
@@ -1172,16 +1172,19 @@ function readProtoVarint(buf, i) {
 
 // Decode GetGrokCreditsConfig → single "Weekly: X% remaining" line + reset date.
 // Shape (decoded from the GrokCreditsConfig descriptor embedded in grok.com's JS —
-// prod/grok/backend/proto/grok_build_billing.proto): outer #1 → config {
+// prod/grok/backend/proto/grok_build_billing.proto), and checked against a live payload
+// on 2026-12-14: outer #1 → config {
 //   #1 f32 credit_usage_percent, #2/#3 Cent on_demand_cap/on_demand_used,
-//   #4/#5 Timestamp billing_period_start/end, #7 repeated ProductUsage
-//   { #1 billing_product.Product product, #2 f32 usage_percent }, #8 UsagePeriod
-//   current_period, #11 bool is_unified_billing_user, #12 Cent prepaid_balance,
-//   #13 TopUpMethod top_up_method }.
-// proto3 omits zero-valued floats, so right after a billing-period rollover the config has
-// NO percent field anywhere — that means 0% used (grok.com's frontend treats missing percent
-// as 0), not a parse error. Note this message says nothing about entitlement; whether the
-// account is subscribed at all comes from discoverGrokSubscriptionState.
+//   #4/#5 Timestamp window start/end, #7 repeated ProductUsage
+//   { #1 billing_product.Product product, #2 f32 usage_percent },
+//   #8 { #1 kind, #2 Timestamp start, #3 Timestamp end } the same weekly window,
+//   #11 bool is_unified_billing_user, #12 Cent prepaid_balance,
+//   #13 TopUpMethod top_up_method, #14 a later cycle timestamp }.
+// The weekly reset is the end inside #8. A later stamp elsewhere (seen: #14, the monthly
+// cycle) is not that window. proto3 omits zero-valued floats, so right after a period
+// rollover the config has NO percent field anywhere — that means 0% used (grok.com's
+// frontend treats missing percent as 0), not a parse error. This message says nothing
+// about entitlement; whether the account is subscribed comes from discoverGrokSubscriptionState.
 function parseGrokCreditsUsage(dataBuf) {
   const tree = parseProtobufTree(dataBuf);
   const outer = tree.find(n => n.field === 1 && n.nested);
@@ -1196,7 +1199,7 @@ function parseGrokCreditsUsage(dataBuf) {
   if (percentUsed !== null) {
     percentUsed = clampPercent(percentUsed);
   }
-  const resetMs = grokLatestTimestampMs(config);
+  const resetMs = chooseGrokWeeklyResetMs(grokCurrentPeriodEndMs(config), grokLatestTimestampMs(config));
   if (percentUsed === null) {
     if (resetMs === null) {
       return null;   // no percent AND no billing period — genuinely unrecognizable
@@ -1238,7 +1241,13 @@ function grokProductUsages(config) {
   return productUsages;
 }
 
-// Reset = the latest plausible unix-seconds timestamp anywhere in the config (the period end).
+// Weekly reset = the latest plausible timestamp inside #8 (its end is after its start).
+// Anything else in the config, including a later monthly cycle stamp, is only the fallback.
+function grokCurrentPeriodEndMs(config) {
+  const period = config.find(n => n.field === 8 && Array.isArray(n.nested));
+  return period ? grokLatestTimestampMs(period.nested) : null;
+}
+
 function grokLatestTimestampMs(config) {
   let maxMs = null;
   const walk = (nodes) => {

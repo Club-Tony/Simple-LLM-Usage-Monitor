@@ -62,8 +62,10 @@ export function chooseGrokUsagePercent(unifiedPercent, productUsages = []) {
 // The Grok CLI's own billing call (cli-chat-proxy.grok.com/v1/billing?format=credits, the host xAI
 // documents for auth.json tokens). Its body carries the same GrokCreditsConfig the grok.com grpc call
 // returns, in protobuf JSON form: camelCase keys, enums by name or number, Timestamps as RFC 3339
-// strings. Returns { percentUsed, resetMs } or null when the body is not recognisable. As on the grpc
-// path, a config with a billing period but no percent means nothing used yet.
+// strings. Returns { percentUsed, resetMs } or null when the body is not recognisable. The reset is
+// currentPeriod.end, then billingPeriodEnd, then the latest plausible timestamp, so a later monthly
+// cycle stamp does not replace the weekly window. As on the grpc path, a config with a period but
+// no percent means nothing used yet.
 const GROK_PRODUCT_ENUM = { PRODUCT_GROK_BUILD: 2 };
 
 function grokProductKind(value) {
@@ -94,10 +96,39 @@ function grokTimestampMs(value) {
   return null;
 }
 
+function isPlausibleGrokResetMs(ms) {
+  return typeof ms === "number" && Number.isFinite(ms) && ms > 1.67e12 && ms < 2e12;
+}
+
+// The weekly reset is the usage window's end. The same config also carries later timestamps
+// (the monthly billing cycle). Those must not win just because they are later.
+export function chooseGrokWeeklyResetMs(periodEndMs, fallbackMs) {
+  if (isPlausibleGrokResetMs(periodEndMs)) return periodEndMs;
+  if (isPlausibleGrokResetMs(fallbackMs)) return fallbackMs;
+  return null;
+}
+
+function grokNamedTimestampMs(value) {
+  if (value && typeof value === "object" && !Array.isArray(value) && value.seconds !== undefined) {
+    return grokTimestampMs(Number(value.seconds));
+  }
+  return grokTimestampMs(value);
+}
+
+// currentPeriod.end, else billingPeriodEnd, else the latest plausible timestamp in the config.
+function grokWeeklyResetFromConfig(config) {
+  const period = config.currentPeriod ?? config.current_period;
+  const periodEnd = period && typeof period === "object" && !Array.isArray(period)
+    ? grokNamedTimestampMs(period.end)
+    : null;
+  const billingEnd = grokNamedTimestampMs(config.billingPeriodEnd ?? config.billing_period_end);
+  return chooseGrokWeeklyResetMs(periodEnd, chooseGrokWeeklyResetMs(billingEnd, latestGrokTimestampMs(config)));
+}
+
 function latestGrokTimestampMs(config) {
   let maxMs = null;
   const consider = (ms) => {
-    if (ms !== null && ms > 1.67e12 && ms < 2e12 && (maxMs === null || ms > maxMs)) maxMs = ms;
+    if (isPlausibleGrokResetMs(ms) && (maxMs === null || ms > maxMs)) maxMs = ms;
   };
   const walk = (value, depth) => {
     if (depth > 6 || value === null || value === undefined) return;
@@ -128,7 +159,7 @@ export function parseGrokBillingUsage(body) {
     .map((entry) => ({ kind: grokProductKind(entry?.product), percent: toNumber(entry?.usagePercent ?? entry?.usage_percent) }))
     .filter((entry) => Number.isFinite(entry.percent));
   let percentUsed = chooseGrokUsagePercent(unified, productUsages);
-  const resetMs = latestGrokTimestampMs(config);
+  const resetMs = grokWeeklyResetFromConfig(config);
   if (percentUsed === null) {
     if (resetMs === null) {
       return null;

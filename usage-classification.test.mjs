@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   chooseGrokUsagePercent,
+  chooseGrokWeeklyResetMs,
   classifyClaudeSubscription,
   classifyCodexSubscription,
   classifyGrokBillingSubscription,
@@ -192,7 +193,7 @@ test("Grok billing JSON: a period with no percent means nothing used; no config 
   assert.equal(parseGrokBillingUsage({ config: [] }), null);
 });
 
-test("Grok billing JSON: reset is the latest plausible timestamp in any form", () => {
+test("Grok billing JSON: reset is the weekly window end, in any timestamp form", () => {
   const end = Date.parse("2026-11-03T00:00:00Z");
   const forms = [
     { currentPeriod: { start: "2026-10-27T00:00:00Z", end: "2026-11-03T00:00:00Z" } },
@@ -205,6 +206,29 @@ test("Grok billing JSON: reset is the latest plausible timestamp in any form", (
   }
   // A small number or a non-date string is not a timestamp.
   assert.equal(parseGrokBillingUsage({ config: { creditUsagePercent: 1, topUpMethod: 7, label: "7" } }).resetMs, null);
+});
+
+test("Grok billing JSON: an earlier weekly end wins over a later billing cycle", () => {
+  const weekly = Date.parse("2026-12-20T23:01:04Z");
+  const monthly = Date.parse("2026-12-31T00:00:00Z");
+  const body = {
+    config: {
+      creditUsagePercent: 11,
+      currentPeriod: { start: "2026-12-13T23:01:04Z", end: "2026-12-20T23:01:04Z" },
+      billingPeriodEnd: "2026-12-31T00:00:00Z",
+      cycleEnd: monthly
+    }
+  };
+  assert.equal(parseGrokBillingUsage(body).percentUsed, 11);
+  assert.equal(parseGrokBillingUsage(body).resetMs, weekly);
+  // No weekly window: the named billing end still beats a later stray timestamp.
+  assert.equal(parseGrokBillingUsage({
+    config: { creditUsagePercent: 11, billingPeriodEnd: "2026-12-20T23:01:04Z", cycleEnd: monthly }
+  }).resetMs, weekly);
+  assert.equal(chooseGrokWeeklyResetMs(weekly, monthly), weekly);
+  assert.equal(chooseGrokWeeklyResetMs(null, monthly), monthly);
+  assert.equal(chooseGrokWeeklyResetMs(12, monthly), monthly);
+  assert.equal(chooseGrokWeeklyResetMs(null, null), null);
 });
 
 test("Grok billing entitlement: only an explicit subscription list decides; anything else is unknown", () => {

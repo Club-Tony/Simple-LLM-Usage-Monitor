@@ -113,6 +113,8 @@ was open when the app last ran.
   (`GetGrokCreditsConfig`) decoded directly from the protobuf response, not REST JSON. The
   response's unified usage percentage is authoritative; per-product credit rows are retained
   only as a compatibility fallback for older response shapes.
+  The weekly reset is that usage window's end (`current_period`), not a later billing-cycle
+  timestamp carried in the same message.
   An untouched billing period reads as `Weekly: 100% remaining` — proto3 omits zero-valued
   percent fields, so right after the weekly rollover the config legitimately carries no
   percent at all (it is not a fetch/parse failure). Because that is indistinguishable from an
