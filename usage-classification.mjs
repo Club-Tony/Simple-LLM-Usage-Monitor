@@ -256,15 +256,20 @@ function findCodexBillingState(value) {
 // The claude.ai usage payload's `limits` array mirrors the frontend's own meter
 // list: kind "session" (= five_hour), "weekly_all" (= seven_day), and
 // "weekly_scoped" — a per-model weekly window identified by
-// scope.model.display_name (e.g. "Fable"). `percent` is utilization (used),
-// matching the top-level windows' `utilization` fields. Returns the first
-// scoped weekly entry as { label, remainingPercent, resetAt(ms) } or null.
-export function extractClaudeScopedWeeklyLimit(body) {
+// scope.model.display_name (e.g. "Fable"), with scope.model.id as the stable
+// hide key. `percent` is utilization (used), matching the top-level windows'
+// `utilization` fields. An entry with no percent, or with neither a display
+// name nor an id, is not a meter. Returns every named entry, in payload order,
+// stopping at CLAUDE_MODEL_SLOT_COUNT so the snapshot key list stays fixed.
+export const CLAUDE_MODEL_SLOT_COUNT = 8;
+
+export function extractClaudeScopedWeeklyLimits(body) {
   const limits = body?.limits;
   if (!Array.isArray(limits)) {
-    return null;
+    return [];
   }
 
+  const found = [];
   for (const entry of limits) {
     if (!entry || typeof entry !== "object" || entry.kind !== "weekly_scoped") {
       continue;
@@ -273,16 +278,43 @@ export function extractClaudeScopedWeeklyLimit(body) {
     if (percentUsed === null) {
       continue;
     }
-    const displayName = entry.scope?.model?.display_name;
-    const label = typeof displayName === "string" && displayName.trim() ? displayName.trim() : "Model";
-    return {
-      label,
+    const named = claudeScopedModelName(entry.scope?.model);
+    if (!named) {
+      continue;
+    }
+    found.push({
+      id: named.id,
+      label: named.label,
       remainingPercent: Math.min(100, Math.max(0, 100 - percentUsed)),
       resetAt: extractResetTimestamp(entry)
-    };
+    });
+    if (found.length >= CLAUDE_MODEL_SLOT_COUNT) {
+      break;
+    }
   }
+  return found;
+}
 
-  return null;
+// First named scoped weekly entry, or null. Callers that draw one row keep
+// this; the snapshot writer uses the full list.
+export function extractClaudeScopedWeeklyLimit(body) {
+  const limits = extractClaudeScopedWeeklyLimits(body);
+  return limits.length > 0 ? limits[0] : null;
+}
+
+function claudeScopedModelName(model) {
+  const displayName = typeof model?.display_name === "string" ? model.display_name.trim() : "";
+  const idRaw = typeof model?.id === "string" ? model.id.trim() : "";
+  const label = displayName || idRaw;
+  if (!label) {
+    return null;
+  }
+  // The hide list is pipe-separated, and snapshot lines are key=value.
+  const id = (idRaw || displayName).replace(/[|\r\n=]/g, "");
+  if (!id) {
+    return null;
+  }
+  return { id, label };
 }
 
 export function isClaudeNoSubscriptionUsage(body) {

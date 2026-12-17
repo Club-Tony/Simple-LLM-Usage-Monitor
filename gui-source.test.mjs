@@ -84,3 +84,28 @@ test("add-on controls are built, coloured and saved only when the host has an ad
   // A Save where the row was not built leaves [Providers] addon alone (settings.ini is shared).
   assert.match(gui, /if [(]usageMonitorAddonActive && addonIndex[)]\r?\n\s*\{\r?\n\s*addon := /);
 });
+
+test("the model-row wheel handler ignores the Settings window", () => {
+  const gui = sources.find(source => source.name === "Usage_Monitor_GUI.ahk").text;
+  const start = gui.indexOf("UsageMonWM_MOUSEWHEEL(wParam, lParam, msg, hwnd)");
+  assert.ok(start > 0, "wheel handler missing");
+  const body = gui.slice(start, gui.indexOf("\nUsageMonitorWheelDelta(", start));
+  assert.match(body, /if \(hwnd = usageMonitorSettingsHwnd\)\r?\n\s*return/);
+  assert.match(body, /UsageMonitorIsSettingsWindow\(hwnd\)/);
+  assert.match(body, /usageMonitorClaudeMetricCount <= 4/);
+});
+
+test("a Claude model row is coloured only inside the block that creates it", () => {
+  const gui = sources.find(source => source.name === "Usage_Monitor_GUI.ahk").text;
+  const lines = gui.split(/\r?\n/);
+  const colorAt = lines.findIndex(line => /usageMonitorCtrlColors\[usageMonitorHwndClaudeModel2\] :=/.test(line));
+  assert.ok(colorAt > 0, "model row colour key missing");
+  const context = lines.slice(Math.max(0, colorAt - 12), colorAt + 1).join("\n");
+  assert.match(context, /if \(usageMonitorClaudeModel2Active\)/);
+  assert.match(context, /GuiControlGet, usageMonitorHwndClaudeModel2, UsageMon:Hwnd, UsageMonClaudeModel2/);
+  assert.match(lines[colorAt - 1], /if \(usageMonitorHwndClaudeModel2\)/);
+  const addAt = lines.findIndex(line => /vUsageMonClaudeModel2\b/.test(line) && /Gui, UsageMon:Add/.test(line));
+  assert.ok(addAt > 0, "model row control missing");
+  const addContext = lines.slice(Math.max(0, addAt - 8), addAt + 1).join("\n");
+  assert.match(addContext, /if \(usageMonitorClaudeModel2Active\)/);
+});

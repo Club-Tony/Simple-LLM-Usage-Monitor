@@ -54,6 +54,10 @@ function Write-DiagnosticLog {
                 'addon_status', 'addon_source',
                 'error_code'
             )
+            foreach ($slot in 1..8) {
+                $keysToLog += "claude_model_$slot"
+                $keysToLog += "claude_model_${slot}_id"
+            }
             $hasAny = $false
             foreach ($key in $keysToLog) {
                 if ($Snapshot.Contains($key) -and -not [string]::IsNullOrWhiteSpace([string]$Snapshot[$key])) {

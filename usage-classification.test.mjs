@@ -8,6 +8,7 @@ import {
   classifyGrokBillingSubscription,
   classifyGrokSubscription,
   extractClaudeScopedWeeklyLimit,
+  extractClaudeScopedWeeklyLimits,
   isClaudeNoSubscriptionUsage,
   parseGrokBillingUsage
 } from "./usage-classification.mjs";
@@ -147,18 +148,57 @@ test("no scoped weekly limit means no third line", () => {
   assert.equal(extractClaudeScopedWeeklyLimit(null), null);
 });
 
-test("scoped weekly limit clamps percent and survives a missing model name", () => {
+test("scoped weekly limit clamps percent and skips a meter with no name", () => {
   const exhausted = extractClaudeScopedWeeklyLimit({
-    limits: [{ kind: "weekly_scoped", percent: 130, resets_at: null, scope: { model: null } }]
+    limits: [{ kind: "weekly_scoped", percent: 130, resets_at: null, scope: { model: { id: "claude-fable-5", display_name: "Fable" } } }]
   });
-  assert.equal(exhausted.label, "Model");
+  assert.equal(exhausted.label, "Fable");
+  assert.equal(exhausted.id, "claude-fable-5");
   assert.equal(exhausted.remainingPercent, 0);
   assert.equal(exhausted.resetAt, null);
+
+  const unnamed = extractClaudeScopedWeeklyLimit({
+    limits: [{ kind: "weekly_scoped", percent: 130, resets_at: null, scope: { model: null } }]
+  });
+  assert.equal(unnamed, null);
 
   const missingPercent = extractClaudeScopedWeeklyLimit({
     limits: [{ kind: "weekly_scoped", percent: null, scope: { model: { display_name: "Fable" } } }]
   });
   assert.equal(missingPercent, null);
+});
+
+test("every named scoped weekly limit is kept", () => {
+  const limits = extractClaudeScopedWeeklyLimits({
+    limits: [
+      scopedWeeklyLimits[2],
+      { kind: "weekly_scoped", percent: null, scope: { model: { id: "claude-opus", display_name: "Opus" } } },
+      { kind: "weekly_scoped", percent: 40, scope: { model: null } },
+      { kind: "weekly_scoped", percent: 25, scope: { model: { display_name: "Haiku" } } },
+      { kind: "weekly_scoped", percent: 10, scope: { model: { id: "claude-sonnet", display_name: "Sonnet" } } }
+    ]
+  });
+  assert.deepEqual(limits.map(item => item.label), ["Fable", "Haiku", "Sonnet"]);
+  assert.deepEqual(limits.map(item => item.id), ["claude-fable-5", "Haiku", "claude-sonnet"]);
+  assert.equal(limits[2].remainingPercent, 90);
+  assert.equal(extractClaudeScopedWeeklyLimit({ limits: scopedWeeklyLimits }).id, "claude-fable-5");
+});
+
+test("scoped weekly limits stop after eight named meters", () => {
+  const limits = [];
+  for (let index = 0; index < 9; index += 1) {
+    limits.push({
+      kind: "weekly_scoped",
+      percent: index,
+      scope: { model: { id: `model-${index}`, display_name: `Model ${index}` } }
+    });
+  }
+  const found = extractClaudeScopedWeeklyLimits({ limits });
+  assert.equal(found.length, 8);
+  assert.equal(found[0].id, "model-0");
+  assert.equal(found[0].remainingPercent, 100);
+  assert.equal(found[7].id, "model-7");
+  assert.equal(found[7].remainingPercent, 93);
 });
 
 // Grok CLI proxy billing (cli-chat-proxy.grok.com/v1/billing): protobuf-JSON form of the credits

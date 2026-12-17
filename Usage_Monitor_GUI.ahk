@@ -255,8 +255,20 @@ usageMonitorHwndAddonLine2 := 0
 usageMonitorHwndAddonLine1Bar := 0
 usageMonitorHwndAddonLine2Bar := 0
 usageMonitorHwndClaudeFableBar := 0
-usageMonitorClaudeFableActive := false  ; last snapshot carried a per-model (Fable) weekly line (claude_line_3)
-usageMonitorBuiltClaudeFable := false   ; the current GUI build includes the Fable row (full view builds it conditionally)
+usageMonitorClaudeFableActive := false  ; full view builds one extra model row (the first visible model)
+usageMonitorBuiltClaudeFable := false   ; the current GUI build includes that first extra row
+usageMonitorClaudeModel2Active := false ; full view builds the fourth metric slot (second model, or the scroll window)
+usageMonitorBuiltClaudeModel2 := false  ; the current GUI build includes that fourth slot
+usageMonitorHwndClaudeModel2 := 0
+usageMonitorHwndClaudeModel2Bar := 0
+usageMonitorClaudeMetricLines := []     ; full-view Claude rows, daily and weekly then visible models
+usageMonitorClaudeMetricCount := 0
+usageMonitorClaudeScrollOffset := 0     ; rows scrolled off the top of the four-row window
+usageMonitorClaudeHiddenIds := {}       ; [Settings] claudeHiddenModelIds, keyed for lookup
+usageMonitorClaudeHiddenList := []      ; same ids, saved order
+usageMonitorClaudeFirstModelLine := ""
+usageMonitorClaudeFirstModelReset := ""
+usageMonitorSettingsModelIds := []      ; ids the open Settings checklist is showing
 usageMonitorHwndMiniDivider := 0
 usageMonitorHwndMiniDivider2 := 0
 usageMonitorHwndMiniDivider3 := 0
@@ -415,6 +427,7 @@ ShowUsageMonitorPopup(automatic := false)
     UsageMonitorLoadRefreshOverride()
     UsageMonitorLoadProviderPrefs()
     UsageMonitorLoadClaudeProfile()
+    UsageMonitorLoadHiddenModelIds()
     UsageMonitorLoadShowClaudeAccountFull()
     UsageMonitorLoadShowClaudeAccountMini()
     UsageMonitorLoadMiniProviderVisibility()
@@ -850,7 +863,7 @@ UsageMonitorApplyTheme()
     global usageMonitorHwnd, usageMonitorHwndMiniDivider, usageMonitorHwndMiniDivider2
     global usageMonitorHwndCodexDailyBar, usageMonitorHwndCodexWeeklyBar
     global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndGrokMonthlyBar
-    global usageMonitorHwndClaudeFableBar, usageMonitorHwndAddonLine1Bar, usageMonitorHwndAddonLine2Bar
+    global usageMonitorHwndClaudeFableBar, usageMonitorHwndClaudeModel2Bar, usageMonitorHwndAddonLine1Bar, usageMonitorHwndAddonLine2Bar
     global usageMonitorCtrlBgBrushes
 
     defPal := UsageMonitorThemePalette("default")
@@ -883,7 +896,7 @@ UsageMonitorApplyTheme()
     ; Metric-bar tracks are set via PBM_ message, not ctrlColors. (Mini dividers are ordinary
     ; statics now and ride the usageMonitorCtrlBgColors remap above.)
     trackRef := UsageMonitorThemeRef("track")
-    for _, barHwnd in [usageMonitorHwndCodexDailyBar, usageMonitorHwndCodexWeeklyBar, usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndClaudeFableBar, usageMonitorHwndGrokMonthlyBar, usageMonitorHwndAddonLine1Bar, usageMonitorHwndAddonLine2Bar]
+    for _, barHwnd in [usageMonitorHwndCodexDailyBar, usageMonitorHwndCodexWeeklyBar, usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndClaudeFableBar, usageMonitorHwndClaudeModel2Bar, usageMonitorHwndGrokMonthlyBar, usageMonitorHwndAddonLine1Bar, usageMonitorHwndAddonLine2Bar]
         if (barHwnd)
             SendMessage, 0x2001, 0, %trackRef%, , ahk_id %barHwnd%
 
@@ -1096,6 +1109,35 @@ UsageMonitorLoadClaudeProfile()
     ; ERROR, which passes the name check and showed up as a "Claude profile" on fresh installs.
     IniRead, storedProfile, %usageMonitorStatePath%, State, claudeProfile, %A_Space%
     usageMonitorClaudeProfile := UsageMonitorSafeProfileName(storedProfile)
+}
+
+UsageMonitorLoadHiddenModelIds()
+{
+    global usageMonitorStatePath, usageMonitorClaudeHiddenIds, usageMonitorClaudeHiddenList
+    ; %A_Space% = blank when the key is missing. An empty default makes IniRead return ERROR.
+    IniRead, raw, %usageMonitorStatePath%, Settings, claudeHiddenModelIds, %A_Space%
+    usageMonitorClaudeHiddenIds := {}
+    usageMonitorClaudeHiddenList := []
+    raw := Trim(raw, " `t`r`n")
+    if (raw = "" || raw = "ERROR")
+        return
+    Loop, Parse, raw, |
+    {
+        part := Trim(A_LoopField, " `t`r`n")
+        if (part = "" || usageMonitorClaudeHiddenIds.HasKey(part))
+            continue
+        usageMonitorClaudeHiddenIds[part] := true
+        usageMonitorClaudeHiddenList.Push(part)
+    }
+}
+
+UsageMonitorHiddenModelIdText()
+{
+    global usageMonitorClaudeHiddenList
+    text := ""
+    for index, id in usageMonitorClaudeHiddenList
+        text .= (A_Index = 1 ? "" : "|") . id
+    return text
 }
 
 UsageMonitorPersistClaudeProfile()
@@ -1710,7 +1752,9 @@ UsageMonitorResetControlState()
     global usageMonitorHwndCodexDailyBar, usageMonitorHwndCodexWeeklyBar
     global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndMiniDivider
     global usageMonitorHwndClaudeFable, usageMonitorHwndClaudeFableBar
+    global usageMonitorHwndClaudeModel2, usageMonitorHwndClaudeModel2Bar
     global usageMonitorClaudeFableActive, usageMonitorBuiltClaudeFable
+    global usageMonitorClaudeModel2Active, usageMonitorBuiltClaudeModel2
     global usageMonitorHwndGrokHeader, usageMonitorHwndGrokMonthly, usageMonitorHwndGrokMonthlyBar
     global usageMonitorHwndMiniDivider2
     global usageMonitorHwndMiniHideCodex, usageMonitorHwndMiniHideClaude, usageMonitorHwndMiniHideGrok
@@ -1764,6 +1808,8 @@ UsageMonitorResetControlState()
     usageMonitorHwndClaudeWeeklyBar := 0
     usageMonitorHwndClaudeFable := 0
     usageMonitorHwndClaudeFableBar := 0
+    usageMonitorHwndClaudeModel2 := 0
+    usageMonitorHwndClaudeModel2Bar := 0
     usageMonitorHwndGrokHeader := 0
     usageMonitorHwndGrokMonthly := 0
     usageMonitorHwndGrokMonthlyBar := 0
@@ -1815,7 +1861,9 @@ UsageMonitorEnsureGui()
     global usageMonitorHwndCodexDailyBar, usageMonitorHwndCodexWeeklyBar
     global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndMiniDivider
     global usageMonitorHwndClaudeFable, usageMonitorHwndClaudeFableBar
+    global usageMonitorHwndClaudeModel2, usageMonitorHwndClaudeModel2Bar
     global usageMonitorClaudeFableActive, usageMonitorBuiltClaudeFable
+    global usageMonitorClaudeModel2Active, usageMonitorBuiltClaudeModel2
     global usageMonitorHwndGrokHeader, usageMonitorHwndGrokMonthly, usageMonitorHwndGrokMonthlyBar
     global usageMonitorHwndMiniDivider2
     global usageMonitorHwndCodexMiniToggle, usageMonitorHwndClaudeMiniToggle, usageMonitorHwndGrokMiniToggle
@@ -1827,13 +1875,13 @@ UsageMonitorEnsureGui()
     global UsageMonAddonMiniToggle
     global UsageMonCodexHeader, UsageMonCodexDaily, UsageMonCodexWeekly
     global UsageMonMiniDivider
-    global UsageMonClaudeHeader, UsageMonClaudeAccount, UsageMonClaudeDaily, UsageMonClaudeWeekly, UsageMonClaudeFable
+    global UsageMonClaudeHeader, UsageMonClaudeAccount, UsageMonClaudeDaily, UsageMonClaudeWeekly, UsageMonClaudeFable, UsageMonClaudeModel2
     global UsageMonClaudeAccountToggle
     global UsageMonCodexMiniToggle, UsageMonClaudeMiniToggle, UsageMonGrokMiniToggle
     global UsageMonMiniHideCodex, UsageMonMiniHideClaude, UsageMonMiniHideGrok
     global usageMonitorHwndClaudeAccountToggle, usageMonitorHwndClaudeAccountSignal
     global UsageMonCodexDailyBar, UsageMonCodexWeeklyBar
-    global UsageMonClaudeDailyBar, UsageMonClaudeWeeklyBar
+    global UsageMonClaudeDailyBar, UsageMonClaudeWeeklyBar, UsageMonClaudeFableBar, UsageMonClaudeModel2Bar
     global UsageMonClaudeFable, UsageMonClaudeFableBar
     global UsageMonError, UsageMonLoginHint, UsageMonHelp, UsageMonRefreshBtn, UsageMonSpriteCtrl
     global UsageMonSpritePlaceholder, hwndTmp
@@ -1873,6 +1921,7 @@ UsageMonitorEnsureGui()
     OnMessage(0x0232, "UsageMonWM_EXITSIZEMOVE") ; WM_EXITSIZEMOVE — record offset after drag
     OnMessage(0x0020, "UsageMonWM_SETCURSOR")    ; WM_SETCURSOR    — cursor on drag handle hover
     OnMessage(0x0006, "UsageMonWM_ACTIVATE")     ; WM_ACTIVATE     — focus on the popup wakes a sleeping idle tier
+    OnMessage(0x020A, "UsageMonWM_MOUSEWHEEL")   ; WM_MOUSEWHEEL   — scroll a Claude block that has more than four rows
 
     ; -DPIScale: the popup runs in ONE coordinate space (raw physical pixels). AHK's default
     ; DPIScale multiplies Gui coords by A_ScreenDPI/96 while WinGetPos/MouseGetPos stay physical,
@@ -1933,13 +1982,18 @@ UsageMonitorEnsureGui()
     Gui, UsageMon:Add, Progress, % "xm y+" . UsScale(2) . " w" . UsScale(280) . " h" . UsScale(6) . " Background2D2D2D Range0-100 vUsageMonClaudeDailyBar", 0
     Gui, UsageMon:Add, Text, % "xm y+" . UsScale(4) . " vUsageMonClaudeWeekly w" . UsScale(280), Weekly: -
     Gui, UsageMon:Add, Progress, % "xm y+" . UsScale(2) . " w" . UsScale(280) . " h" . UsScale(6) . " Background2D2D2D Range0-100 vUsageMonClaudeWeeklyBar", 0
-    ; Per-model scoped weekly meter (claude_line_3, e.g. "Fable: 87% remaining"). Built only
-    ; when the snapshot carries the line; presence flips trigger a destroy+rebuild in
-    ; UsageMonitorApplySnapshot because AHK statics never reflow around a hidden control.
+    ; Extra Claude metric rows. One model adds the third row. Two or more models add a
+    ; fourth, and the wheel slides which four of daily/weekly/models those rows show.
+    ; A hidden static does not reflow, so a change in how many rows exist destroy-rebuilds.
     if (usageMonitorClaudeFableActive)
     {
-        Gui, UsageMon:Add, Text, % "xm y+" . UsScale(4) . " vUsageMonClaudeFable w" . UsScale(280), Fable: -
+        Gui, UsageMon:Add, Text, % "xm y+" . UsScale(4) . " vUsageMonClaudeFable w" . UsScale(280), -
         Gui, UsageMon:Add, Progress, % "xm y+" . UsScale(2) . " w" . UsScale(280) . " h" . UsScale(6) . " Background2D2D2D Range0-100 vUsageMonClaudeFableBar", 0
+    }
+    if (usageMonitorClaudeModel2Active)
+    {
+        Gui, UsageMon:Add, Text, % "xm y+" . UsScale(4) . " vUsageMonClaudeModel2 w" . UsScale(280), -
+        Gui, UsageMon:Add, Progress, % "xm y+" . UsScale(2) . " w" . UsScale(280) . " h" . UsScale(6) . " Background2D2D2D Range0-100 vUsageMonClaudeModel2Bar", 0
     }
 
     ; Grok section (single weekly Grok Build usage window)
@@ -2032,6 +2086,12 @@ UsageMonitorEnsureGui()
     {
         GuiControlGet, usageMonitorHwndClaudeFable, UsageMon:Hwnd, UsageMonClaudeFable
         usageMonitorCtrlColors[usageMonitorHwndClaudeFable] := 0xD4D4D4
+    }
+    if (usageMonitorClaudeModel2Active)
+    {
+        GuiControlGet, usageMonitorHwndClaudeModel2, UsageMon:Hwnd, UsageMonClaudeModel2
+        if (usageMonitorHwndClaudeModel2)
+            usageMonitorCtrlColors[usageMonitorHwndClaudeModel2] := 0xD4D4D4
     }
     GuiControlGet, usageMonitorHwndGrokHeader, UsageMon:Hwnd, UsageMonGrokHeader
     usageMonitorCtrlColors[usageMonitorHwndGrokHeader] := 0xD69C56
@@ -2132,6 +2192,11 @@ UsageMonitorEnsureGui()
         DllCall("uxtheme\SetWindowTheme", "Ptr", usageMonitorHwndClaudeFableBar, "WStr", "", "WStr", "")
         SendMessage, 0x2001, 0, 0x2D2D2D,, ahk_id %usageMonitorHwndClaudeFableBar%
     }
+    if (usageMonitorClaudeModel2Active)
+    {
+        GuiControlGet, usageMonitorHwndClaudeModel2Bar, UsageMon:Hwnd, UsageMonClaudeModel2Bar
+        UsageMonitorPrepareProgressBar(usageMonitorHwndClaudeModel2Bar)
+    }
     GuiControlGet, usageMonitorHwndGrokMonthlyBar, UsageMon:Hwnd, UsageMonGrokMonthlyBar
     DllCall("uxtheme\SetWindowTheme", "Ptr", usageMonitorHwndGrokMonthlyBar, "WStr", "", "WStr", "")
     SendMessage, 0x2001, 0, 0x2D2D2D,, ahk_id %usageMonitorHwndGrokMonthlyBar%
@@ -2161,6 +2226,7 @@ UsageMonitorEnsureGui()
     usageMonitorBuiltViewMode := usageMonitorViewMode
     usageMonitorBuiltTheme := usageMonitorTheme
     usageMonitorBuiltClaudeFable := usageMonitorClaudeFableActive
+    usageMonitorBuiltClaudeModel2 := usageMonitorClaudeModel2Active
     UsageMonitorUpdateViewToggleText()
     UsageMonitorUpdateResetToggleText()
     UsageMonitorUpdateClaudeAccountToggleGlyph()
@@ -2183,6 +2249,7 @@ UsageMonitorBuildMiniGui()
     global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndMiniDivider
     global usageMonitorHwndClaudeFable, usageMonitorHwndClaudeFableBar
     global usageMonitorClaudeFableActive, usageMonitorBuiltClaudeFable
+    global usageMonitorClaudeModel2Active, usageMonitorBuiltClaudeModel2
     global usageMonitorHwndGrokHeader, usageMonitorHwndGrokMonthly, usageMonitorHwndGrokMonthlyBar
     global usageMonitorHwndMiniDivider2
     global usageMonitorHwndMiniHideCodex, usageMonitorHwndMiniHideClaude, usageMonitorHwndMiniHideGrok
@@ -2399,6 +2466,7 @@ UsageMonitorBuildMiniGui()
     usageMonitorBuiltViewMode := usageMonitorViewMode
     usageMonitorBuiltTheme := usageMonitorTheme
     usageMonitorBuiltClaudeFable := usageMonitorClaudeFableActive
+    usageMonitorBuiltClaudeModel2 := false
     UsageMonitorUpdateViewToggleText()
     UsageMonitorUpdateResetToggleText()
     UsageMonitorApplyTheme()
@@ -3279,6 +3347,155 @@ UsageMonitorIsSettingsWindow(hwnd)
     global usageMonitorSettingsHwnd
     return (usageMonitorSettingsHwnd && hwnd
         && DllCall("GetAncestor", "Ptr", hwnd, "UInt", 2, "Ptr") = usageMonitorSettingsHwnd)   ; GA_ROOT
+}
+
+; Script-wide, like the other popup handlers. A wheel over Settings must not move the
+; popup's Claude rows, and a wheel anywhere else is ignored unless it is over that block
+; while more than four Claude metrics exist.
+UsageMonWM_MOUSEWHEEL(wParam, lParam, msg, hwnd)
+{
+    global usageMonitorSettingsHwnd, usageMonitorViewMode, usageMonitorHwnd
+    global usageMonitorClaudeMetricCount
+
+    if (hwnd = usageMonitorSettingsHwnd)
+        return
+    if (UsageMonitorIsSettingsWindow(hwnd))
+        return
+    if (usageMonitorViewMode != "full" || !usageMonitorHwnd)
+        return
+    if (usageMonitorClaudeMetricCount <= 4)
+        return
+    screenX := 0
+    screenY := 0
+    UsageMonitorWheelPoint(lParam, screenX, screenY)
+    if (!UsageMonitorPointInClaudeMetrics(screenX, screenY))
+        return
+    delta := UsageMonitorWheelDelta(wParam)
+    if (delta = 0)
+        return
+    notches := delta // 120
+    if (notches = 0)
+        notches := (delta > 0) ? 1 : -1
+    UsageMonitorScrollClaudeMetrics(notches)
+    return 0
+}
+
+; Positive notches move toward the first row. Shared by the focused-window
+; message and the hover hotkey, so an unfocused popup still scrolls.
+UsageMonitorScrollClaudeMetrics(notches)
+{
+    global usageMonitorViewMode, usageMonitorClaudeMetricCount, usageMonitorClaudeScrollOffset
+
+    if (usageMonitorViewMode != "full" || usageMonitorClaudeMetricCount <= 4 || notches = 0)
+        return
+    maxOffset := usageMonitorClaudeMetricCount - 4
+    usageMonitorClaudeScrollOffset -= notches
+    if (usageMonitorClaudeScrollOffset < 0)
+        usageMonitorClaudeScrollOffset := 0
+    else if (usageMonitorClaudeScrollOffset > maxOffset)
+        usageMonitorClaudeScrollOffset := maxOffset
+    if (UsageMonitorPaintClaudeMetricSlots())
+        UsageMonitorRepaintThemedStatics()
+}
+
+; True only while the pointer is over the full-view Claude rows and that window
+; is not focused. Focused wheels arrive as WM_MOUSEWHEEL; this covers the hover.
+UsageMonitorClaudeWheelHotkey()
+{
+    global usageMonitorViewMode, usageMonitorClaudeMetricCount
+
+    if (UsageMonitorPopupIsActive())
+        return false
+    if (usageMonitorViewMode != "full" || usageMonitorClaudeMetricCount <= 4)
+        return false
+    CoordMode, Mouse, Screen
+    MouseGetPos, mx, my, winHwnd
+    if (UsageMonitorIsSettingsWindow(winHwnd))
+        return false
+    return UsageMonitorPointInClaudeMetrics(mx, my)
+}
+
+UsageMonitorWheelDelta(wParam)
+{
+    local bits, delta
+    bits := wParam
+    if (bits < 0)
+        bits := bits & 0xFFFFFFFF
+    delta := (bits >> 16) & 0xFFFF
+    if (delta >= 32768)
+        delta -= 65536
+    return delta
+}
+
+UsageMonitorWheelPoint(lParam, ByRef screenX, ByRef screenY)
+{
+    local bits
+    bits := lParam
+    if (bits < 0)
+        bits := bits & 0xFFFFFFFF
+    screenX := bits & 0xFFFF
+    screenY := (bits >> 16) & 0xFFFF
+    if (screenX >= 32768)
+        screenX -= 65536
+    if (screenY >= 32768)
+        screenY -= 65536
+}
+
+UsageMonitorPointInClaudeMetrics(screenX, screenY)
+{
+    global usageMonitorHwndClaudeDaily, usageMonitorHwndClaudeWeekly, usageMonitorHwndClaudeFable, usageMonitorHwndClaudeModel2
+    global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndClaudeFableBar, usageMonitorHwndClaudeModel2Bar
+
+    pad := UsScale(8)
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeDaily, screenX, screenY, true, pad))
+        return true
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeDailyBar, screenX, screenY, true, pad))
+        return true
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeWeekly, screenX, screenY, true, pad))
+        return true
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeWeeklyBar, screenX, screenY, true, pad))
+        return true
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeFable, screenX, screenY, true, pad))
+        return true
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeFableBar, screenX, screenY, true, pad))
+        return true
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeModel2, screenX, screenY, true, pad))
+        return true
+    if (UsageMonitorPointInControl(usageMonitorHwndClaudeModel2Bar, screenX, screenY, true, pad))
+        return true
+    return false
+}
+
+; Full view only. Slot 1 is the daily control, then weekly, then the two model
+; slots. The scroll offset chooses which metric each slot shows.
+UsageMonitorPaintClaudeMetricSlots()
+{
+    global usageMonitorClaudeMetricLines, usageMonitorClaudeScrollOffset
+    global usageMonitorHwndClaudeDaily, usageMonitorHwndClaudeWeekly, usageMonitorHwndClaudeFable, usageMonitorHwndClaudeModel2
+    global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndClaudeFableBar, usageMonitorHwndClaudeModel2Bar
+
+    slotHwnds := [usageMonitorHwndClaudeDaily, usageMonitorHwndClaudeWeekly, usageMonitorHwndClaudeFable, usageMonitorHwndClaudeModel2]
+    slotBars := [usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar, usageMonitorHwndClaudeFableBar, usageMonitorHwndClaudeModel2Bar]
+    slotNames := ["UsageMonClaudeDaily", "UsageMonClaudeWeekly", "UsageMonClaudeFable", "UsageMonClaudeModel2"]
+    changed := false
+    slot := 0
+    while (slot < 4)
+    {
+        slot += 1
+        if (!slotHwnds[slot])
+            continue
+        index := usageMonitorClaudeScrollOffset + slot
+        lineText := ""
+        if (index >= 1 && index <= usageMonitorClaudeMetricLines.Length())
+            lineText := usageMonitorClaudeMetricLines[index]
+        if (UsageMonitorSetCtrlColor(slotHwnds[slot], UsageMonitorGetMetricColorRef(lineText)))
+            changed := true
+        if (UsageMonitorSetCtrlText(slotNames[slot], lineText))
+            changed := true
+        if (UsageMonitorUpdateBar(slotBars[slot], lineText))
+            changed := true
+    }
+    return changed
 }
 
 ; Intercept left-click on popup: if click lands on drag handle, hand drag to Windows
@@ -4913,6 +5130,7 @@ UsageMonitorShowMiniResetsPanel()
     global usageMonitorMiniShownCodexDaily, usageMonitorMiniShownCodexWeekly
     global usageMonitorMiniShownClaudeDaily, usageMonitorMiniShownClaudeWeekly
     global usageMonitorMiniShownClaudeFable
+    global usageMonitorClaudeFirstModelLine, usageMonitorClaudeFirstModelReset
     global usageMonitorMiniShownGrokWeekly
     global usageMonitorMiniShownAddonLine1, usageMonitorMiniShownAddonLine2
     global UsageMonResetsText   ; Gui control var must be global/static, not a function local
@@ -4938,9 +5156,9 @@ UsageMonitorShowMiniResetsPanel()
     ; so the panel matches whatever initial the mini column renders.
     if (usageMonitorMiniShownClaudeFable)
     {
-        fableLine := haveSnap ? UsageMonitorValue(snap, "claude_line_3", "") : ""
+        fableLine := usageMonitorClaudeFirstModelLine
         lines.Push(UsageMonitorFormatResetLine("Claude " . UsageMonitorMetricLinePrefix(fableLine)
-            , haveSnap ? UsageMonitorValue(snap, "claude_line_3_reset_text", "") : ""))
+            , usageMonitorClaudeFirstModelReset))
     }
     ; Labelled "Grok W" to match the mini column, which renders "W:" - the control is
     ; named GrokMonthly but the user-facing unit is weekly.
@@ -5632,6 +5850,7 @@ UsageMonitorSetState(stateText)
     global usageMonitorHwndCodexDailyBar, usageMonitorHwndCodexWeeklyBar
     global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar
     global usageMonitorHwndClaudeFable, usageMonitorHwndClaudeFableBar
+    global usageMonitorHwndClaudeModel2, usageMonitorHwndClaudeModel2Bar
     global usageMonitorHwndGrokMonthlyBar
     global usageMonitorHwndAddonLine1, usageMonitorHwndAddonLine2
     global usageMonitorHwndAddonLine1Bar, usageMonitorHwndAddonLine2Bar
@@ -5645,6 +5864,8 @@ UsageMonitorSetState(stateText)
         usageMonitorCtrlColors[usageMonitorHwndClaudeWeekly] := UsageMonitorThemeRef("dimmer")
         if (usageMonitorHwndClaudeFable)
             usageMonitorCtrlColors[usageMonitorHwndClaudeFable] := UsageMonitorThemeRef("dimmer")
+        if (usageMonitorHwndClaudeModel2)
+            usageMonitorCtrlColors[usageMonitorHwndClaudeModel2] := UsageMonitorThemeRef("dimmer")
         usageMonitorCtrlColors[usageMonitorHwndGrokMonthly]  := UsageMonitorThemeRef("dimmer")
         if (usageMonitorHwndAddonLine1)
             usageMonitorCtrlColors[usageMonitorHwndAddonLine1] := UsageMonitorThemeRef("dimmer")
@@ -5658,6 +5879,8 @@ UsageMonitorSetState(stateText)
             UsageMonitorSetCtrlText("UsageMonClaudeWeekly", "W: ...")
             if (usageMonitorHwndClaudeFable)
                 UsageMonitorSetCtrlText("UsageMonClaudeFable", "F: ...")
+            if (usageMonitorHwndClaudeModel2)
+                UsageMonitorSetCtrlText("UsageMonClaudeModel2", "...")
             UsageMonitorSetCtrlText("UsageMonGrokMonthly",  "W: ...")
             if (usageMonitorHwndAddonLine1)
                 UsageMonitorSetCtrlText("UsageMonAddonLine1", "...")
@@ -5672,6 +5895,8 @@ UsageMonitorSetState(stateText)
             UsageMonitorSetCtrlText("UsageMonClaudeWeekly", "Refreshing...")
             if (usageMonitorHwndClaudeFable)
                 UsageMonitorSetCtrlText("UsageMonClaudeFable", "Refreshing...")
+            if (usageMonitorHwndClaudeModel2)
+                UsageMonitorSetCtrlText("UsageMonClaudeModel2", "Refreshing...")
             UsageMonitorSetCtrlText("UsageMonGrokMonthly",  "Refreshing...")
             if (usageMonitorHwndAddonLine1)
                 UsageMonitorSetCtrlText("UsageMonAddonLine1", "Refreshing...")
@@ -5688,6 +5913,8 @@ UsageMonitorSetState(stateText)
             SendMessage, 0x402, 0, 0,, ahk_id %usageMonitorHwndClaudeWeeklyBar%
         if (usageMonitorHwndClaudeFableBar)
             SendMessage, 0x402, 0, 0,, ahk_id %usageMonitorHwndClaudeFableBar%
+        if (usageMonitorHwndClaudeModel2Bar)
+            SendMessage, 0x402, 0, 0,, ahk_id %usageMonitorHwndClaudeModel2Bar%
         if (usageMonitorHwndGrokMonthlyBar)
             SendMessage, 0x402, 0, 0,, ahk_id %usageMonitorHwndGrokMonthlyBar%
         if (usageMonitorHwndAddonLine1Bar)
@@ -6043,6 +6270,9 @@ UsageMonitorApplySnapshot(snapshot, status)
     global usageMonitorHwndClaudeDailyBar, usageMonitorHwndClaudeWeeklyBar
     global usageMonitorHwndClaudeFable, usageMonitorHwndClaudeFableBar
     global usageMonitorClaudeFableActive, usageMonitorBuiltClaudeFable
+    global usageMonitorClaudeModel2Active, usageMonitorBuiltClaudeModel2
+    global usageMonitorClaudeMetricLines, usageMonitorClaudeMetricCount, usageMonitorClaudeScrollOffset
+    global usageMonitorClaudeFirstModelLine, usageMonitorClaudeFirstModelReset
     global usageMonitorGuiReady, usageMonitorVisible
     global usageMonitorHwndGrokMonthly, usageMonitorHwndGrokMonthlyBar
     global usageMonitorHwndSprite, usageMonitorHwndSpritePlaceholder
@@ -6115,19 +6345,26 @@ UsageMonitorApplySnapshot(snapshot, status)
         claudeLine2 := "Weekly: No Subscription"
     }
 
-    ; Per-model scoped weekly line (e.g. "Fable: 87% remaining", claude_line_3). Auto-gated:
-    ; treated as absent when the snapshot lacks it or the free rewrite hides the real numbers.
-    claudeLine3 := UsageMonitorValue(snapshot, "claude_line_3", "")
+    ; Named per-model meters. A hidden id takes no slot. Free and Off clear them,
+    ; the same way the old single model line was cleared.
+    claudeModels := UsageMonitorVisibleClaudeModels(snapshot)
     if ((claudeStatus = "free" && !claudeFreeUsageVisible) || usageMonitorOffClaude)
-        claudeLine3 := ""
-    usageMonitorClaudeFableActive := (claudeLine3 != "")
-
-    ; The full view builds the Fable row conditionally, and AHK statics never reflow around a
-    ; hidden control — so when the row's presence flips between snapshots, destroy + rebuild
-    ; (same path as the theme toggle). The nested ApplySnapshot inside the rebuild sees a
-    ; matching layout, so this cannot recurse.
+        claudeModels := []
+    usageMonitorClaudeFirstModelLine := ""
+    usageMonitorClaudeFirstModelReset := ""
+    if (claudeModels.Length())
+    {
+        usageMonitorClaudeFirstModelLine := claudeModels[1].line
+        usageMonitorClaudeFirstModelReset := claudeModels[1].reset
+    }
+    claudeLine3 := usageMonitorClaudeFirstModelLine
+    ; One visible model adds the third row. Two or more add the fourth slot the
+    ; wheel scrolls. AHK statics do not reflow, so a change in that count rebuilds.
+    usageMonitorClaudeFableActive := (claudeModels.Length() >= 1)
+    usageMonitorClaudeModel2Active := (claudeModels.Length() >= 2)
     if (usageMonitorViewMode = "full" && usageMonitorGuiReady && usageMonitorVisible
-        && usageMonitorBuiltClaudeFable != usageMonitorClaudeFableActive)
+        && (usageMonitorBuiltClaudeFable != usageMonitorClaudeFableActive
+            || usageMonitorBuiltClaudeModel2 != usageMonitorClaudeModel2Active))
     {
         UsageMonitorRebuildForFableChange()
         return
@@ -6182,8 +6419,22 @@ UsageMonitorApplySnapshot(snapshot, status)
         claudeLine1 := UsageMonitorAppendReset(claudeLine1, UsageMonitorValue(snapshot, "claude_line_1_reset_text", ""))
     if (usageMonitorShowResetDates || UsageMonitorLineIsZero(claudeLine2))
         claudeLine2 := UsageMonitorAppendReset(claudeLine2, UsageMonitorValue(snapshot, "claude_line_2_reset_text", ""))
-    if (claudeLine3 != "" && (usageMonitorShowResetDates || UsageMonitorLineIsZero(claudeLine3)))
-        claudeLine3 := UsageMonitorAppendReset(claudeLine3, UsageMonitorValue(snapshot, "claude_line_3_reset_text", ""))
+    usageMonitorClaudeMetricLines := []
+    usageMonitorClaudeMetricLines.Push(claudeLine1)
+    usageMonitorClaudeMetricLines.Push(claudeLine2)
+    for claudeModelIndex, claudeModel in claudeModels
+    {
+        claudeModelLine := claudeModel.line
+        if (usageMonitorShowResetDates || UsageMonitorLineIsZero(claudeModelLine))
+            claudeModelLine := UsageMonitorAppendReset(claudeModelLine, claudeModel.reset)
+        usageMonitorClaudeMetricLines.Push(claudeModelLine)
+    }
+    claudeLine3 := (usageMonitorClaudeMetricLines.Length() >= 3) ? usageMonitorClaudeMetricLines[3] : ""
+    usageMonitorClaudeMetricCount := usageMonitorClaudeMetricLines.Length()
+    if (usageMonitorClaudeMetricCount <= 4 || usageMonitorClaudeScrollOffset < 0)
+        usageMonitorClaudeScrollOffset := 0
+    else if (usageMonitorClaudeScrollOffset > usageMonitorClaudeMetricCount - 4)
+        usageMonitorClaudeScrollOffset := usageMonitorClaudeMetricCount - 4
     if (usageMonitorShowResetDates || UsageMonitorLineIsZero(grokLine1))
         grokLine1 := UsageMonitorAppendReset(grokLine1, UsageMonitorValue(snapshot, "grok_line_1_reset_text", ""))
     if (usageMonitorShowResetDates || UsageMonitorLineIsZero(addonLine1))
@@ -6223,11 +6474,11 @@ UsageMonitorApplySnapshot(snapshot, status)
         usageMonitorSnapshotChanged := true
     if (UsageMonitorSetCtrlColor(usageMonitorHwndCodexWeekly,  UsageMonitorGetMetricColorRef(codexLine2)))
         usageMonitorSnapshotChanged := true
-    if (UsageMonitorSetCtrlColor(usageMonitorHwndClaudeDaily,  UsageMonitorGetMetricColorRef(claudeLine1)))
+    if (usageMonitorViewMode = "mini" && UsageMonitorSetCtrlColor(usageMonitorHwndClaudeDaily, UsageMonitorGetMetricColorRef(claudeLine1)))
         usageMonitorSnapshotChanged := true
-    if (UsageMonitorSetCtrlColor(usageMonitorHwndClaudeWeekly, UsageMonitorGetMetricColorRef(claudeLine2)))
+    if (usageMonitorViewMode = "mini" && UsageMonitorSetCtrlColor(usageMonitorHwndClaudeWeekly, UsageMonitorGetMetricColorRef(claudeLine2)))
         usageMonitorSnapshotChanged := true
-    if (usageMonitorHwndClaudeFable)
+    if (usageMonitorViewMode = "mini" && usageMonitorHwndClaudeFable)
     {
         if (UsageMonitorSetCtrlColor(usageMonitorHwndClaudeFable, UsageMonitorGetMetricColorRef(claudeLine3)))
             usageMonitorSnapshotChanged := true
@@ -6255,11 +6506,11 @@ UsageMonitorApplySnapshot(snapshot, status)
         usageMonitorSnapshotChanged := true
     if (UsageMonitorUpdateSourceTags(snapshot))
         usageMonitorSnapshotChanged := true
-    if (UsageMonitorSetCtrlText("UsageMonClaudeDaily", claudeLine1))
+    if (usageMonitorViewMode = "mini" && UsageMonitorSetCtrlText("UsageMonClaudeDaily", claudeLine1))
         usageMonitorSnapshotChanged := true
-    if (UsageMonitorSetCtrlText("UsageMonClaudeWeekly", claudeLine2))
+    if (usageMonitorViewMode = "mini" && UsageMonitorSetCtrlText("UsageMonClaudeWeekly", claudeLine2))
         usageMonitorSnapshotChanged := true
-    if (usageMonitorHwndClaudeFable)
+    if (usageMonitorViewMode = "mini" && usageMonitorHwndClaudeFable)
     {
         if (UsageMonitorSetCtrlText("UsageMonClaudeFable", claudeLine3))
             usageMonitorSnapshotChanged := true
@@ -6275,15 +6526,17 @@ UsageMonitorApplySnapshot(snapshot, status)
         usageMonitorSnapshotChanged := true
     if (UsageMonitorUpdateBar(usageMonitorHwndCodexWeeklyBar,  codexLine2))
         usageMonitorSnapshotChanged := true
-    if (UsageMonitorUpdateBar(usageMonitorHwndClaudeDailyBar,  claudeLine1))
+    if (usageMonitorViewMode = "mini" && UsageMonitorUpdateBar(usageMonitorHwndClaudeDailyBar, claudeLine1))
         usageMonitorSnapshotChanged := true
-    if (UsageMonitorUpdateBar(usageMonitorHwndClaudeWeeklyBar, claudeLine2))
+    if (usageMonitorViewMode = "mini" && UsageMonitorUpdateBar(usageMonitorHwndClaudeWeeklyBar, claudeLine2))
         usageMonitorSnapshotChanged := true
-    if (usageMonitorHwndClaudeFableBar)
+    if (usageMonitorViewMode = "mini" && usageMonitorHwndClaudeFableBar)
     {
         if (UsageMonitorUpdateBar(usageMonitorHwndClaudeFableBar, claudeLine3))
             usageMonitorSnapshotChanged := true
     }
+    if (usageMonitorViewMode != "mini" && UsageMonitorPaintClaudeMetricSlots())
+        usageMonitorSnapshotChanged := true
     if (UsageMonitorUpdateBar(usageMonitorHwndGrokMonthlyBar,  grokLine1))
         usageMonitorSnapshotChanged := true
     if (UsageMonitorUpdateBar(usageMonitorHwndAddonLine1Bar, addonLine1))
@@ -6958,6 +7211,14 @@ UsageMonitorPollSnapshot:
         snapshot["claude_line_1_reset_text"] := UsageMonitorValue(usageMonitorLastSnapshot, "claude_line_1_reset_text", "")
         snapshot["claude_line_2_reset_text"] := UsageMonitorValue(usageMonitorLastSnapshot, "claude_line_2_reset_text", "")
         snapshot["claude_line_3_reset_text"] := UsageMonitorValue(usageMonitorLastSnapshot, "claude_line_3_reset_text", "")
+        claudeModelSlot := 1
+        while (claudeModelSlot <= 8)
+        {
+            snapshot["claude_model_" . claudeModelSlot] := UsageMonitorValue(usageMonitorLastSnapshot, "claude_model_" . claudeModelSlot, "")
+            snapshot["claude_model_" . claudeModelSlot . "_id"] := UsageMonitorValue(usageMonitorLastSnapshot, "claude_model_" . claudeModelSlot . "_id", "")
+            snapshot["claude_model_" . claudeModelSlot . "_reset_text"] := UsageMonitorValue(usageMonitorLastSnapshot, "claude_model_" . claudeModelSlot . "_reset_text", "")
+            claudeModelSlot += 1
+        }
         snapshot["claude_account_label"]     := UsageMonitorValue(usageMonitorLastSnapshot, "claude_account_label", "")
         snapshot["claude_profile"]           := UsageMonitorValue(usageMonitorLastSnapshot, "claude_profile", "")
         snapshot["claude_profile_choices"]   := UsageMonitorValue(usageMonitorLastSnapshot, "claude_profile_choices", "")
@@ -6999,7 +7260,7 @@ return
 ; A provider switched off since the prior snapshot keeps its Off row when prior data stands in.
 UsageMonitorKeepOffRows(displaySnapshot, snapshot)
 {
-    local index, provider, keyIndex, suffix
+    local index, provider, keyIndex, suffix, claudeModelSlot
 
     for index, provider in ["codex", "claude", "grok", "addon"]
     {
@@ -7007,6 +7268,17 @@ UsageMonitorKeepOffRows(displaySnapshot, snapshot)
             continue
         for keyIndex, suffix in ["_status", "_source", "_line_1", "_line_2", "_line_3"]
             displaySnapshot[provider . suffix] := UsageMonitorValue(snapshot, provider . suffix, "")
+        if (provider = "claude")
+        {
+            claudeModelSlot := 1
+            while (claudeModelSlot <= 8)
+            {
+                displaySnapshot["claude_model_" . claudeModelSlot] := UsageMonitorValue(snapshot, "claude_model_" . claudeModelSlot, "")
+                displaySnapshot["claude_model_" . claudeModelSlot . "_id"] := UsageMonitorValue(snapshot, "claude_model_" . claudeModelSlot . "_id", "")
+                displaySnapshot["claude_model_" . claudeModelSlot . "_reset_text"] := UsageMonitorValue(snapshot, "claude_model_" . claudeModelSlot . "_reset_text", "")
+                claudeModelSlot += 1
+            }
+        }
     }
 }
 
@@ -7155,13 +7427,111 @@ UsageMonitorRestoreIfWasVisible()
 ; at once. Text uses the popup palette's text roles, which theme-contrast.test.mjs checks against
 ; bg; the native controls take Windows' dark style where the OS has it (1809 and later).
 ; The title avoids "LLM Usage Monitor" so title matches for the popup can never catch it.
+UsageMonitorClaudeModelsFromSnapshot(snapshot)
+{
+    local models, index, line, id, reset
+    models := []
+    if (!IsObject(snapshot))
+        return models
+    index := 1
+    while (index <= 8)
+    {
+        line := UsageMonitorValue(snapshot, "claude_model_" . index, "")
+        id := UsageMonitorValue(snapshot, "claude_model_" . index . "_id", "")
+        reset := UsageMonitorValue(snapshot, "claude_model_" . index . "_reset_text", "")
+        if (line != "" && id != "")
+            models.Push({"line": line, "id": id, "reset": reset})
+        index += 1
+    }
+    if (!models.Length())
+    {
+        line := UsageMonitorValue(snapshot, "claude_line_3", "")
+        id := UsageMonitorClaudeModelIdFromLine(line)
+        if (line != "" && id != "")
+            models.Push({"line": line, "id": id, "reset": UsageMonitorValue(snapshot, "claude_line_3_reset_text", "")})
+    }
+    return models
+}
+
+UsageMonitorClaudeModelIdFromLine(lineText)
+{
+    local labelMatch, labelMatch1, id
+    id := ""
+    if (RegExMatch(lineText, "^([^:|=\r\n]+):", labelMatch))
+        id := Trim(labelMatch1)
+    return id
+}
+
+UsageMonitorClaudeModelLabel(lineText)
+{
+    local label
+    label := UsageMonitorClaudeModelIdFromLine(lineText)
+    if (label = "")
+        return Trim(lineText)
+    return label
+}
+
+UsageMonitorVisibleClaudeModels(snapshot)
+{
+    local all, visible, index, model
+    all := UsageMonitorClaudeModelsFromSnapshot(snapshot)
+    visible := []
+    for index, model in all
+    {
+        if (IsObject(usageMonitorClaudeHiddenIds) && usageMonitorClaudeHiddenIds.HasKey(model.id))
+            continue
+        visible.Push(model)
+    }
+    return visible
+}
+
+; Checked boxes leave the hide list. Unchecked boxes join it. Ids from an older
+; snapshot stay, so a response that omits a model does not forget the hide.
+UsageMonitorSettingsHiddenModelText()
+{
+    local index, id, checked, ctrlName, nextList, seen, kept, text
+    if (!IsObject(usageMonitorSettingsModelIds) || usageMonitorSettingsModelIds.Length() = 0)
+        return UsageMonitorHiddenModelIdText()
+    checked := {}
+    for index, id in usageMonitorSettingsModelIds
+    {
+        ctrlName := "UsageMonSetClaudeModel" . index
+        GuiControlGet, kept, UsageMonSettings:, %ctrlName%
+        checked[id] := (kept = 1)
+    }
+    nextList := []
+    seen := {}
+    for index, id in usageMonitorClaudeHiddenList
+    {
+        if (checked.HasKey(id) && checked[id])
+            continue
+        if (seen.HasKey(id))
+            continue
+        seen[id] := true
+        nextList.Push(id)
+    }
+    for index, id in usageMonitorSettingsModelIds
+    {
+        if (!checked.HasKey(id) || checked[id])
+            continue
+        if (seen.HasKey(id))
+            continue
+        seen[id] := true
+        nextList.Push(id)
+    }
+    text := ""
+    for index, id in nextList
+        text .= (A_Index = 1 ? "" : "|") . id
+    return text
+}
+
 UsageMonitorShowSettings()
 {
     local init, hostLabel, profiles, choices, index, name, refreshLabels, refreshValues
     local seconds, legacyMs, refreshPick, profilePick, profileItems, refreshItems, ddlItems, profileState
     local px, py, pw, ph, waLeft, waTop, waRight, waBottom, mx, my, sx, sy, sw, sh, value, hwndCtrl
     local hHotkey, hCodex, hClaude, hGrok, hAddon, hProfile, hAnchor, hRefresh, hTheme, hSave, hCancel
-    local prevDetectHidden
+    local prevDetectHidden, modelRows, modelRow, modelChecked, modelOpt
 
     if (!usageMonitorGlobalsReady)
         return false
@@ -7177,6 +7547,7 @@ UsageMonitorShowSettings()
     UsageMonitorLoadTheme()
     UsageMonitorLoadAnchorMode()
     UsageMonitorLoadClaudeProfile()
+    UsageMonitorLoadHiddenModelIds()
 
     init := {}
     ; Only the standalone host defines these; under any other host the hotkey row is read-only.
@@ -7189,6 +7560,7 @@ UsageMonitorShowSettings()
     init.profile := usageMonitorClaudeProfile
     init.anchor := usageMonitorAnchorMode
     init.theme := usageMonitorTheme
+    init.hiddenModelIds := UsageMonitorHiddenModelIdText()
 
     ; Refresh: the adaptive cadence or a fixed one. An unlisted saved value, or the older
     ; [Debug] autoRefreshMs while refreshSeconds is unset, gets an item of its own.
@@ -7306,6 +7678,24 @@ UsageMonitorShowSettings()
     UsageMonitorSettingsFont("dim", 8)
     Gui, UsageMonSettings:Add, Text, x130 y+3 w200, The Firefox profile Claude reads (Auto or Firefox only).
 
+    ; One checkbox per model the latest snapshot named. Checked means shown.
+    ; No models means no rows, and Save leaves the hide list alone.
+    usageMonitorSettingsModelIds := []
+    modelRows := UsageMonitorClaudeModelsFromSnapshot(usageMonitorLastSnapshot)
+    if (modelRows.Length())
+    {
+        UsageMonitorSettingsFont("header", 10, "Bold")
+        Gui, UsageMonSettings:Add, Text, xm y+16 w330, Claude models
+        UsageMonitorSettingsFont("text", 9)
+        for index, modelRow in modelRows
+        {
+            usageMonitorSettingsModelIds.Push(modelRow.id)
+            modelChecked := usageMonitorClaudeHiddenIds.HasKey(modelRow.id) ? 0 : 1
+            modelOpt := modelChecked ? " Checked" : ""
+            Gui, UsageMonSettings:Add, Checkbox, % "xm y+6 w330" . modelOpt . " vUsageMonSetClaudeModel" . index, % UsageMonitorClaudeModelLabel(modelRow.line)
+        }
+    }
+
     UsageMonitorSettingsFont("header", 10, "Bold")
     Gui, UsageMonSettings:Add, Text, xm y+16 w330, Display
     UsageMonitorSettingsFont("text", 9)
@@ -7418,7 +7808,7 @@ UsageMonitorSettingsSave()
 {
     local init, newHotkey, errorText, err, prefOrder, codex, claude, grok, addon, profile, anchor, refresh, theme
     local codexIndex, claudeIndex, grokIndex, addonIndex, profileIndex, anchorIndex, refreshIndex, themeIndex, hotkeyText
-    local providersChanged, profileChanged, anchorChanged, refreshChanged, themeChanged
+    local providersChanged, profileChanged, anchorChanged, refreshChanged, themeChanged, hiddenText, modelsChanged
 
     if (!usageMonitorSettingsHwnd)
         return
@@ -7484,6 +7874,9 @@ UsageMonitorSettingsSave()
     refresh := init.refreshValues[refreshIndex]
     refreshChanged := (refresh != "legacy") && UsageMonitorSettingsWriteIfChanged("Settings", "refreshSeconds", refresh, init.refresh)
 
+    hiddenText := UsageMonitorSettingsHiddenModelText()
+    modelsChanged := UsageMonitorSettingsWriteIfChanged("Settings", "claudeHiddenModelIds", hiddenText, init.hiddenModelIds)
+
     theme := (themeIndex = 2) ? "cyberpunk" : "default"
     themeChanged := false
     if (theme != init.theme)
@@ -7495,11 +7888,12 @@ UsageMonitorSettingsSave()
 
     UsageMonitorCloseSettings()
     UsageMonitorLoadProviderPrefs()
+    UsageMonitorLoadHiddenModelIds()
     if (anchorChanged)
         UsageMonitorReopenForAnchorChange()
     else if (themeChanged)
         UsageMonitorRebuildPopup()
-    else if (providersChanged && usageMonitorVisible && usageMonitorGuiReady && IsObject(usageMonitorLastSnapshot))
+    else if ((providersChanged || modelsChanged) && usageMonitorVisible && usageMonitorGuiReady && IsObject(usageMonitorLastSnapshot))
         UsageMonitorApplySnapshot(usageMonitorLastSnapshot, usageMonitorLastSnapshotStatus)
     if (refreshChanged)
     {
@@ -7541,3 +7935,15 @@ return
 UsageMonSettingsClaudeChanged:
     UsageMonitorSettingsSyncProfileRow()
 return
+
+; Hover scroll for an unfocused popup. A focused popup gets WM_MOUSEWHEEL instead,
+; so this stays off while the popup itself is active and the two cannot both move.
+; Blank #If afterwards, so a host hotkey that follows this include keeps its own context.
+#If UsageMonitorClaudeWheelHotkey()
+WheelUp::
+    UsageMonitorScrollClaudeMetrics(1)
+return
+WheelDown::
+    UsageMonitorScrollClaudeMetrics(-1)
+return
+#If

@@ -9,12 +9,17 @@ import { debugJsonPreview, formatDebugLog, jsonKeyPaths, sanitize } from "./debu
 import { extractClaudeAccountLabelFromOrganizations, readClaudeDesktopAccountLabel } from "./claude-account-label.mjs";
 import { ensureSqlite3 } from "./sqlite-tool.mjs";
 import { buildCookieHostConditions, cookieDbFingerprint, createCookieDbCopies, querySessionExpiry, resolveSessionExpiries, sweepStaleTempDirs } from "./firefox-cookie-db.mjs";
-import { chooseGrokUsagePercent, chooseGrokWeeklyResetMs, classifyClaudeSubscription, classifyCodexSubscription, classifyGrokBillingSubscription, classifyGrokSubscription, extractClaudeScopedWeeklyLimit, isClaudeNoSubscriptionUsage, parseGrokBillingUsage } from "./usage-classification.mjs";
+import { chooseGrokUsagePercent, chooseGrokWeeklyResetMs, CLAUDE_MODEL_SLOT_COUNT, classifyClaudeSubscription, classifyCodexSubscription, classifyGrokBillingSubscription, classifyGrokSubscription, extractClaudeScopedWeeklyLimits, isClaudeNoSubscriptionUsage, parseGrokBillingUsage } from "./usage-classification.mjs";
 import { fetchCliUsage, isAuthRejection, readClaudeCodeLogin, readCodexCliLogin, readGrokCliLogin } from "./cli-credentials.mjs";
 import { firefoxCookieKeys, overallStatusFor, parseProviderPrefs, resolveProviderSource, shouldWriteClaudeProfileKeys } from "./provider-settings.mjs";
 import { ADDON_OUTPUT_KEYS, addonLoadFailureFields, addonOffFields, addonOutputFields, buildAddonContext, loadAddon, runAddon } from "./addon-provider.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+// Fixed snapshot slots for Claude's named per-model meters. A longer response
+// keeps the first eight; the GUI scrolls a window of those, it does not grow
+// the key list. Declared here, above the top-level try, so the writer can
+// read it while the snapshot is still running.
+const CLAUDE_MODEL_SLOTS = CLAUDE_MODEL_SLOT_COUNT;
 const sqlite3Bin = path.join(__dirname, "sqlite3.exe");
 
 const args = parseArgs(process.argv.slice(2));
@@ -267,6 +272,7 @@ try {
 
   setProviderOutput(output, "codex", results.codex);
   setProviderOutput(output, "claude", results.claude);
+  writeClaudeModelOutput(output, results.claude?.models);
   setProviderOutput(output, "grok", results.grok);
   // The Firefox account switch belongs to the Firefox path (owner decision, 2026-10-26: "CLI wins; switch
   // on fallback"). While Claude Code's login supplies Claude the profile keys stay empty, which
@@ -701,6 +707,7 @@ function buildDefaultOutput() {
     claude_line_1_reset_text: "",
     claude_line_2_reset_text: "",
     claude_line_3_reset_text: "",
+    ...emptyClaudeModelFields(),
     grok_status: "error",
     grok_source: "",
     grok_line_1: "Weekly: unavailable",
@@ -1626,8 +1633,8 @@ function parseProviderSpecificUsage(provider, body, providerMeta = {}) {
     if (providerMeta.subscriptionState !== "active" && isClaudeNoSubscriptionUsage(body)) {
       return buildNoSubscriptionResult();
     }
-    // Route active/unknown accounts through the Claude builder too, so the
-    // scoped per-model weekly line (claude_line_3) is emitted when present.
+    // Route active/unknown accounts through the Claude builder too, so named
+    // scoped per-model weekly lines are emitted when present.
     return buildClaudeUsageResult(provider, body, providerMeta.subscriptionState);
   }
 
@@ -1663,14 +1670,21 @@ function summarizeProtobufTree(nodes) {
 function buildClaudeUsageResult(provider, body, subscriptionState) {
   const result = buildResultFromJson(provider, parseUsageFromJson(provider, [{ body }]));
 
-  // Per-model scoped weekly window (e.g. the "Fable" meter). It lives in the
-  // `limits` array, not in a top-level seven_day_* key, and is invisible to the
+  // Per-model scoped weekly windows (e.g. the "Fable" meter). They live in the
+  // `limits` array, not in a top-level seven_day_* key, and are invisible to the
   // generic walker (array items are recursed, never offered to the callback).
-  // Absent window => no line_3 at all (the GUI collapses the row).
-  const scoped = extractClaudeScopedWeeklyLimit(body);
-  if (scoped) {
-    result.lines[2] = formatPercentLine(scoped.label, { found: true, remaining: clampPercent(scoped.remainingPercent) });
-    result.resetTexts[2] = formatResetText(scoped.resetAt);
+  // The first eight named meters become claude_model_N. Slot 1 is also copied
+  // to claude_line_3 so a reader of that older key still sees the first model.
+  // No named meter => every slot empty (the GUI collapses the extra rows).
+  const scopedLimits = extractClaudeScopedWeeklyLimits(body).slice(0, CLAUDE_MODEL_SLOTS);
+  result.models = scopedLimits.map(scoped => ({
+    id: scoped.id,
+    line: formatPercentLine(scoped.label, { found: true, remaining: clampPercent(scoped.remainingPercent) }),
+    resetText: formatResetText(scoped.resetAt)
+  }));
+  if (result.models.length > 0) {
+    result.lines[2] = result.models[0].line;
+    result.resetTexts[2] = result.models[0].resetText;
   }
 
   if (subscriptionState === "free") {
@@ -1930,6 +1944,35 @@ function fallbackUsageLines() {
   return ["Daily: unavailable", "Weekly: unavailable"];
 }
 
+function emptyClaudeModelFields() {
+  const fields = {};
+  for (const key of claudeModelSlotKeys()) {
+    fields[key] = "";
+  }
+  return fields;
+}
+
+function claudeModelSlotKeys() {
+  const keys = [];
+  for (let slot = 1; slot <= CLAUDE_MODEL_SLOTS; slot += 1) {
+    keys.push(`claude_model_${slot}`, `claude_model_${slot}_id`, `claude_model_${slot}_reset_text`);
+  }
+  return keys;
+}
+
+// Writes the fixed eight-slot block. Missing slots stay empty so a shorter
+// response cannot leave a previous run's model in the file.
+function writeClaudeModelOutput(outputData, models) {
+  const list = Array.isArray(models) ? models : [];
+  for (let index = 0; index < CLAUDE_MODEL_SLOTS; index += 1) {
+    const slot = index + 1;
+    const model = list[index];
+    outputData[`claude_model_${slot}`] = model ? sanitize(model.line) : "";
+    outputData[`claude_model_${slot}_id`] = model ? sanitize(model.id) : "";
+    outputData[`claude_model_${slot}_reset_text`] = model ? sanitize(model.resetText) : "";
+  }
+}
+
 function setProviderOutput(outputData, prefix, result) {
   outputData[`${prefix}_status`] = normalizeStatus(result?.status);
   outputData[`${prefix}_source`] = PROVIDER_SOURCES.has(result?.source) ? result.source : "";
@@ -2011,6 +2054,7 @@ async function writeOutputFile(filePath, outputData) {
     "claude_line_1_reset_text",
     "claude_line_2_reset_text",
     "claude_line_3_reset_text",
+    ...claudeModelSlotKeys(),
     "grok_status",
     "grok_source",
     "grok_line_1",

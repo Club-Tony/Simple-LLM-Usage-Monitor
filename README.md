@@ -105,10 +105,12 @@ was open when the app last ran.
   its account-label spot). Hovering a provider name or its tag says which login supplied the numbers; the mini
   view does not show the source.
 - Writes a local key/value snapshot file that AutoHotkey renders in a small always-on-top popup
-- Shows daily and weekly usage bars for Codex and Claude subscriptions — plus a third Claude line/bar for the
-  per-model scoped weekly meter when the account has one (e.g. `Fable: 87% remaining`, labeled from the API's
-  model display name; `F:87%` in mini view). The row appears only while the API reports the window and
-  disappears cleanly when it goes away — plus a single weekly bar for Grok
+- Shows daily and weekly usage bars for Codex and Claude subscriptions — plus one row per named
+  per-model weekly meter the Claude usage API returns (e.g. `Fable: 87% remaining`, labeled from the API's
+  model display name; the first of those is `F:87%` in mini view). The full view shows at most four Claude
+  metric rows at a time and the mouse wheel scrolls the rest. Settings can hide a model; a hidden model
+  leaves the list and stays gone after a reload. A row appears only while the API reports that meter —
+  plus a single weekly bar for Grok
   (SuperGrok credits — `Weekly: X% remaining`). Grok's usage comes from a grpc-web call
   (`GetGrokCreditsConfig`) decoded directly from the protobuf response, not REST JSON. The
   response's unified usage percentage is authoritative; per-product credit rows are retained
@@ -220,11 +222,14 @@ The scraper (`usage-scraper.mjs`) uses **Node.js `fetch()`** directly — no bro
    - The org UUID is user-specific. It is discovered dynamically each run by calling
      `GET https://claude.ai/api/organizations` with cookies → `[0].uuid` used to build the URL.
    - No hardcoded UUIDs.
-   - The per-model meter is NOT a top-level `seven_day_*` window (those are typically `null`); it lives in the
-     response's `limits` array as the entry with `kind: "weekly_scoped"`, whose `percent` is utilization (used)
-     and whose `scope.model.display_name` names the model (e.g. `Fable`). `extractClaudeScopedWeeklyLimit` in
-     `usage-classification.mjs` turns it into the `claude_line_3` snapshot line; when the entry is absent the
-     key is emitted empty and the GUI collapses the row.
+   - The per-model meters are NOT top-level `seven_day_*` windows (those are typically `null`); they live in the
+     response's `limits` array as entries with `kind: "weekly_scoped"`, whose `percent` is utilization (used)
+     and whose `scope.model.display_name` names the model (e.g. `Fable`). `extractClaudeScopedWeeklyLimits` in
+     `usage-classification.mjs` keeps every named entry. The snapshot writes the first eight as
+     `claude_model_1` .. `claude_model_8` (plus `_id` and `_reset_text`), and copies the first into
+     `claude_line_3`. An entry with no percent, or with neither a display name nor an id, is left out.
+     Settings stores hidden ids in `[Settings] claudeHiddenModelIds`. The GUI drops those rows; the snapshot
+     still lists them so Settings can turn one back on.
    - Codex cookies stay on the default Firefox profile. Claude can use a selected Firefox profile, allowing
      two Claude accounts to be monitored when each account is logged into Claude in its own Firefox profile.
 
