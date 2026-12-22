@@ -266,6 +266,8 @@ usageMonitorClaudeMetricCount := 0
 usageMonitorClaudeScrollOffset := 0     ; rows scrolled off the top of the four-row window
 usageMonitorClaudeHiddenIds := {}       ; [Settings] claudeHiddenModelIds, keyed for lookup
 usageMonitorClaudeHiddenList := []      ; same ids, saved order
+usageMonitorClaudeWheelHotkeysOn := false  ; the hover-scroll WheelUp/WheelDown hotkeys are on
+usageMonitorClaudeWheelCondition := ""     ; their Hotkey-If function object, made on first use
 usageMonitorClaudeFirstModelLine := ""
 usageMonitorClaudeFirstModelReset := ""
 usageMonitorSettingsModelIds := []      ; ids the open Settings checklist is showing
@@ -448,6 +450,7 @@ ShowUsageMonitorPopup(automatic := false)
     UsageMonitorScheduleSpriteBuild()
     UsageMonitorApplyAnchor()
     UsageMonitorUpdatePassthrough()
+    UsageMonitorSyncClaudeWheelHotkeys()
     UsageMonitorStartAnchorTracking()
     SetTimer, UsageMonitorFocusBorderCheck, 200
     UsageMonitorEnsureShellHook()
@@ -767,6 +770,7 @@ HideUsageMonitorPopup(keepArmed := false)
     }
     UsageMonitorSetRawInputWake(false)
     UsageMonitorSetPassthrough(false)
+    UsageMonitorSyncClaudeWheelHotkeys()
     UsageMonitorHideMiniResetsPanel()
     UsageMonitorHideHoverTooltip()
     SetTimer, UsageMonitorAutoRefreshTimer, Off
@@ -3400,7 +3404,8 @@ UsageMonitorScrollClaudeMetrics(notches)
 
 ; True only while the pointer is over the full-view Claude rows and that window
 ; is not focused. Focused wheels arrive as WM_MOUSEWHEEL; this covers the hover.
-UsageMonitorClaudeWheelHotkey()
+; Hotkey-If calls it with the hotkey's name, which it does not need.
+UsageMonitorClaudeWheelHotkey(thisHotkey := "")
 {
     global usageMonitorViewMode, usageMonitorClaudeMetricCount
 
@@ -3413,6 +3418,36 @@ UsageMonitorClaudeWheelHotkey()
     if (UsageMonitorIsSettingsWindow(winHwnd))
         return false
     return UsageMonitorPointInClaudeMetrics(mx, my)
+}
+
+; The hover scroll needs a system-wide mouse hook. Its two wheel hotkeys are on only while a
+; shown full view has more Claude rows than fit (more than four), so most setups never hook
+; the mouse. AHK removes the hook again once both are off. Called from show, hide and every
+; applied snapshot (which also covers the view toggle and rebuilds).
+UsageMonitorSyncClaudeWheelHotkeys()
+{
+    global usageMonitorViewMode, usageMonitorVisible, usageMonitorGuiReady
+    global usageMonitorClaudeMetricCount, usageMonitorClaudeWheelHotkeysOn, usageMonitorClaudeWheelCondition
+
+    wanted := (usageMonitorVisible && usageMonitorGuiReady && usageMonitorViewMode = "full"
+        && usageMonitorClaudeMetricCount > 4) ? true : false
+    if (wanted = usageMonitorClaudeWheelHotkeysOn)
+        return
+    if (!IsObject(usageMonitorClaudeWheelCondition))
+        usageMonitorClaudeWheelCondition := Func("UsageMonitorClaudeWheelHotkey")
+    Hotkey, If, % usageMonitorClaudeWheelCondition
+    if (wanted)
+    {
+        Hotkey, WheelUp, UsageMonClaudeWheelUp, On
+        Hotkey, WheelDown, UsageMonClaudeWheelDown, On
+    }
+    else
+    {
+        Hotkey, WheelUp, Off
+        Hotkey, WheelDown, Off
+    }
+    Hotkey, If
+    usageMonitorClaudeWheelHotkeysOn := wanted
 }
 
 UsageMonitorWheelDelta(wParam)
@@ -6435,6 +6470,7 @@ UsageMonitorApplySnapshot(snapshot, status)
         usageMonitorClaudeScrollOffset := 0
     else if (usageMonitorClaudeScrollOffset > usageMonitorClaudeMetricCount - 4)
         usageMonitorClaudeScrollOffset := usageMonitorClaudeMetricCount - 4
+    UsageMonitorSyncClaudeWheelHotkeys()
     if (usageMonitorShowResetDates || UsageMonitorLineIsZero(grokLine1))
         grokLine1 := UsageMonitorAppendReset(grokLine1, UsageMonitorValue(snapshot, "grok_line_1_reset_text", ""))
     if (usageMonitorShowResetDates || UsageMonitorLineIsZero(addonLine1))
@@ -7937,13 +7973,14 @@ UsageMonSettingsClaudeChanged:
 return
 
 ; Hover scroll for an unfocused popup. A focused popup gets WM_MOUSEWHEEL instead,
-; so this stays off while the popup itself is active and the two cannot both move.
-; Blank #If afterwards, so a host hotkey that follows this include keeps its own context.
-#If UsageMonitorClaudeWheelHotkey()
-WheelUp::
+; so UsageMonitorClaudeWheelHotkey is false while the popup itself is active and the
+; two cannot both move. UsageMonitorSyncClaudeWheelHotkeys registers these labels as
+; WheelUp/WheelDown hotkeys only while they are needed; a static hotkey here would
+; keep a mouse hook installed for every user.
+UsageMonClaudeWheelUp:
     UsageMonitorScrollClaudeMetrics(1)
 return
-WheelDown::
+
+UsageMonClaudeWheelDown:
     UsageMonitorScrollClaudeMetrics(-1)
 return
-#If

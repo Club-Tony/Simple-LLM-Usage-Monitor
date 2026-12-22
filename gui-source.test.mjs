@@ -109,3 +109,23 @@ test("a Claude model row is coloured only inside the block that creates it", () 
   const addContext = lines.slice(Math.max(0, addAt - 8), addAt + 1).join("\n");
   assert.match(addContext, /if \(usageMonitorClaudeModel2Active\)/);
 });
+test("the hover wheel hotkeys, and so the mouse hook, exist only while the Claude rows overflow", () => {
+  const gui = sources.find(source => source.name === "Usage_Monitor_GUI.ahk").text;
+  // A static wheel hotkey would keep a system-wide mouse hook installed for every user.
+  assert.doesNotMatch(gui, /^\s*[~*$]*Wheel(Up|Down|Left|Right)::/m);
+  assert.doesNotMatch(gui, /^#If\s+UsageMonitorClaudeWheelHotkey/m);
+  const body = (name) => {
+    const start = gui.indexOf(`\n${name}(`);
+    assert.ok(start > 0, `${name} missing`);
+    return gui.slice(start, gui.indexOf("\n}", start));
+  };
+  const sync = body("UsageMonitorSyncClaudeWheelHotkeys");
+  assert.match(sync, /usageMonitorVisible && usageMonitorGuiReady && usageMonitorViewMode = "full"/);
+  assert.match(sync, /usageMonitorClaudeMetricCount > 4/);
+  assert.match(sync, /Hotkey, WheelUp, Off/);
+  assert.match(sync, /Hotkey, WheelDown, Off/);
+  assert.match(sync, /Hotkey, If\r?\n/);
+  for (const caller of ["ShowUsageMonitorPopup", "HideUsageMonitorPopup", "UsageMonitorApplySnapshot"]) {
+    assert.match(body(caller), /UsageMonitorSyncClaudeWheelHotkeys\(\)/, `${caller} does not sync the wheel hotkeys`);
+  }
+});
