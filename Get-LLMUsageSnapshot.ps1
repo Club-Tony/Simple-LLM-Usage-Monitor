@@ -529,11 +529,23 @@ try {
     if ($script:AddonModuleArg) {
         $nodeArgs += @('--addonModule', $script:AddonModuleArg)
     }
-    $nodeOutput = & $nodeExe @nodeArgs 2>&1
-    $nodeExitCode = $LASTEXITCODE
+    # An earlier run's file must not pass for this run's result.
+    if (Test-Path -LiteralPath $OutFile -PathType Leaf) { Remove-Item -LiteralPath $OutFile -Force }
+    # 'Continue' for this one call: under 'Stop', Windows PowerShell 5.1 turns node's first stderr line
+    # into a terminating error, so a Node that crashed while exiting (nodejs/node#56645) used to throw
+    # away the good snapshot it had already written.
+    $ErrorActionPreference = 'Continue'
+    try {
+        $nodeOutput = & $nodeExe @nodeArgs 2>&1 | ForEach-Object { [string]$_ }
+        $nodeExitCode = $LASTEXITCODE
+    }
+    finally { $ErrorActionPreference = 'Stop' }
 
-    if (-not (Test-Path -LiteralPath $OutFile)) {
-        $message = 'Scraper did not produce an output file.'
+    # error_code is the last key the scraper writes, so a file without it was cut short.
+    $snapshot = $null
+    if (Test-Path -LiteralPath $OutFile) { $snapshot = Read-KeyValueFile -Path $OutFile }
+    if (-not $snapshot -or -not $snapshot.Contains('error_code')) {
+        $message = 'Scraper did not produce a complete output file.'
         if ($nodeOutput) {
             $nodeSummary = ($nodeOutput | ForEach-Object { [string]$_ } | Select-Object -First 3) -join ' | '
             $nodeSummary = ($nodeSummary -replace "`r|`n", ' ').Trim()
@@ -547,7 +559,6 @@ try {
         exit 1
     }
 
-    $snapshot = Read-KeyValueFile -Path $OutFile
     $status = $snapshot['overall_status']
     if ([string]::IsNullOrWhiteSpace($status)) {
         $status = if ($nodeExitCode -eq 0) { 'ok' } else { 'error' }
@@ -556,7 +567,7 @@ try {
     Set-Content -Path $StatusFile -Value $status -Encoding UTF8
 
     $snapshotError = [string]$snapshot['error']
-    $logNodeOutput = if ($status -ne 'ok') { $nodeOutput } else { $null }
+    $logNodeOutput = if ($status -ne 'ok' -or $nodeExitCode -ne 0) { $nodeOutput } else { $null }
     Write-DiagnosticLog -Mode $Mode -ExitCode $nodeExitCode -Status $status -ErrorMessage $snapshotError -NodePath $nodeExe -OutFile $OutFile -Snapshot $snapshot -NodeOutput $logNodeOutput
 
     if ($nodeExitCode -ne 0 -and $status -eq 'error') {

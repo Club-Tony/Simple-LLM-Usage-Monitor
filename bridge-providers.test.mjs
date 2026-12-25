@@ -1,10 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { powershellExePath } from "./token-cache.mjs";
 
 // The Settings window's -Providers choices through Get-LLMUsageSnapshot.ps1 (release plan D5).
@@ -137,6 +137,90 @@ test("bridge -> scraper with an add-on: rows when on, no import when off or garb
     assert.equal(rejected.snapshot.addon_status, "error");
     assert.match(rejected.snapshot.error, /Add-on: path rejected/);
     assert.match(rejected.log, /Add-on: rejected/);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+// Node on Windows can abort inside process.exit() (nodejs/node#56645), after the snapshot is on disk.
+// The bridge runs here beside a stand-in scraper that does what such a run does, so no real crash
+// has to be caught.
+const NODE_ASSERTION = "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file src\\win\\async.c, line 94";
+
+async function runBridgeWithScraper(scratch, scraperSource) {
+  copyFileSync(bridge, path.join(scratch, "Get-LLMUsageSnapshot.ps1"));
+  writeFileSync(path.join(scratch, "usage-scraper.mjs"), `import { writeFileSync } from "node:fs";
+const outFile = process.argv[process.argv.indexOf("--outFile") + 1];
+${scraperSource}
+console.error(${JSON.stringify(NODE_ASSERTION)});
+process.exitCode = 127;
+`, "utf8");
+  const outFile = path.join(scratch, "out.txt");
+  const statusFile = path.join(scratch, "status.txt");
+  const { code, stdout, stderr } = await runPowerShell([path.join(scratch, "Get-LLMUsageSnapshot.ps1"), "-Mode", "Snapshot",
+    "-OutFile", outFile, "-StatusFile", statusFile, "-DataDir", scratch]);
+  return {
+    code, output: stdout + stderr,
+    snapshot: readKeyValues(outFile),
+    status: readFileSync(statusFile, "utf8").replace(/^\uFEFF/, "").trim(),
+    log: readFileSync(path.join(scratch, "snapshot.log"), "utf8")
+  };
+}
+
+test("a Node crash after the snapshot is written keeps the snapshot and is logged", { skip }, async () => {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "usage-bridge-crash-test-"));
+  try {
+    const run = await runBridgeWithScraper(scratch,
+      'writeFileSync(outFile, "overall_status=ok\\ncodex_status=ok\\ncodex_line_1=Daily: 42% remaining\\nerror=\\nerror_code=\\n");');
+    assert.equal(run.code, 0, run.output);
+    assert.equal(run.status, "ok");
+    assert.equal(run.snapshot.codex_line_1, "Daily: 42% remaining");
+    assert.match(run.log, /ExitCode=127 Status=ok/);
+    assert.ok(run.log.includes(NODE_ASSERTION), "the crash text is still in the log");
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test("a Node crash before the snapshot is complete is an error, never an old or partial result", { skip }, async () => {
+  for (const [name, source] of [["partial", 'writeFileSync(outFile, "overall_status=ok\\ncodex_status=ok\\n");'], ["nothing written", ""]]) {
+    const scratch = mkdtempSync(path.join(os.tmpdir(), "usage-bridge-crash-test-"));
+    try {
+      writeFileSync(path.join(scratch, "out.txt"), "overall_status=ok\ncodex_line_1=Daily: 99% remaining\nerror=\nerror_code=\n", "utf8");
+      const run = await runBridgeWithScraper(scratch, source);
+      assert.equal(run.code, 1, `${name}: ${run.output}`);
+      assert.equal(run.status, "error", name);
+      assert.equal(run.snapshot.codex_line_1, "Daily: unavailable", name);
+      assert.match(run.snapshot.error, /did not produce a complete output file.*UV_HANDLE_CLOSING/, name);
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  }
+});
+
+// The cause itself: process.exit() skips the wait for V8's background threads. The real scraper,
+// offline with every provider off, must finish without it unless something holds the run open.
+test("the scraper leaves without process.exit(), which only ends a run that is held open", async () => {
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "usage-scraper-exit-test-"));
+  try {
+    const run = async (name, extra) => {
+      const marker = path.join(scratch, `${name}.marker`);
+      const preload = path.join(scratch, `${name}.mjs`);
+      writeFileSync(preload, `import { writeFileSync } from "node:fs";
+const exit = process.exit;
+process.exit = code => { writeFileSync(${JSON.stringify(marker)}, "called"); exit.call(process, code); };
+${extra}
+`, "utf8");
+      const outFile = path.join(scratch, `${name}.txt`);
+      const code = await new Promise(resolve => execFile(process.execPath,
+        ["--import", pathToFileURL(preload).href, path.join(here, "usage-scraper.mjs"), "--outFile", outFile,
+          "--dataDir", scratch, "--providers", "codex=off,claude=off,grok=off"],
+        { timeout: 30000, windowsHide: true }, error => resolve(error ? (error.code ?? "killed") : 0)));
+      return { code, exitCalled: existsSync(marker), status: readKeyValues(outFile).overall_status };
+    };
+    const [clean, held] = await Promise.all([run("clean", ""), run("held", "setInterval(() => {}, 1000);")]);
+    assert.deepEqual(clean, { code: 0, exitCalled: false, status: "ok" });
+    assert.deepEqual(held, { code: 0, exitCalled: true, status: "ok" });
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

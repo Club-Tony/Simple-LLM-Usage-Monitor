@@ -314,10 +314,14 @@ await tokenCache.flush();
 if (debugMode && debugLog.length > 0) {
   await fs.writeFile(outFile + ".debug.txt", formatDebugLog(debugLog), "utf8");
 }
-// Drain window: AbortController-aborted sockets on Windows leave handles in UV_HANDLE_CLOSING
-// state; calling process.exit() immediately triggers a libuv assertion (src\win\async.c:76).
-await new Promise(resolve => setTimeout(resolve, 50));
-process.exit(exitCode);
+// Leave by letting the event loop run out, not with process.exit(). A normal exit first waits for
+// V8's background threads; process.exit() does not, and on Windows a thread still at work can then
+// abort the whole process with "Assertion failed: !(handle->flags & UV_HANDLE_CLOSING), file
+// src\win\async.c" (nodejs/node#56645). A fixed wait before process.exit() only made that rarer.
+// The unref'd timer never keeps a finished run alive; it only ends one that an abandoned request
+// (a timed-out add-on, an unread response) is still holding open.
+process.exitCode = exitCode;
+setTimeout(() => process.exit(), 3000).unref();
 
 function parseArgs(argv) {
   const parsed = {};
