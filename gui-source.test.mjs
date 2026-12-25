@@ -129,3 +129,19 @@ test("the hover wheel hotkeys, and so the mouse hook, exist only while the Claud
     assert.match(body(caller), /UsageMonitorSyncClaudeWheelHotkeys\(\)/, `${caller} does not sync the wheel hotkeys`);
   }
 });
+test("time since the last input never pauses refreshing; only a display that is off does", () => {
+  // A 5-minute input timeout once froze the numbers while someone watched an agent work.
+  const gui = sources.find(source => source.name === "Usage_Monitor_GUI.ahk").text;
+  const code = gui.split(/\r?\n/).filter(line => !/^\s*;/.test(line)).join("\n");
+  const body = (name) => {
+    const start = code.indexOf(`\n${name}(`);
+    assert.ok(start > 0, `${name} missing`);
+    return code.slice(start, code.indexOf("\n}", start));
+  };
+  assert.equal(code.match(/A_TimeIdle/g)?.length, 1, "A_TimeIdle may only confirm that the display is still off");
+  const screenOff = body("UsageMonitorScreenIsOff");
+  assert.match(screenOff, /if \(!usageMonitorScreenOffTick \|\|[^\n]*\n\s*return false/);
+  assert.match(screenOff, /A_TimeIdle >= A_TickCount - usageMonitorScreenOffTick/);
+  assert.match(body("UsageMonitorDesiredIdleTier"), /UsageMonitorScreenIsOff\(\)\)\n\s*return "away"/);
+  assert.match(body("ShowUsageMonitorPopup"), /UsageMonitorEnsureDisplayNotify\(\)/);
+});

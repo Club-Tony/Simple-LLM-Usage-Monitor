@@ -328,16 +328,16 @@ usageMonitorPrevActiveHwnd := 0
 ; A shown popup costs something only while it polls: the 150ms anchor tick, the 200ms
 ; focus-border check, and a snapshot (PowerShell + Node) every 15-60s. The tracking polls run only
 ; while someone is using the popup; the snapshot keeps running while the overlay is on screen, so
-; its numbers stay current whatever app has focus. Only being away stops it.
+; its numbers stay current whatever app has focus and however long ago the last input was (someone
+; watching an agent work touches nothing). Only a display that is switched off stops it.
 ;   active     - a tracked app or the popup has focus: everything runs
 ;   hover      - another app has focus but the cursor is over the popup: tracking tick + refresh
 ;   background - another app has focus: refresh only; tracking waits for a SHELLHOOK event or a hover
-;   away       - no input for usageMonitorAwayAfterMs: nothing runs until the first raw input
+;   away       - the display is off: nothing runs until it is back on or the first raw input
 ; When the last tracked window closes or minimizes, the popup parks instead of closing: hidden,
 ; still restored on the next start, and re-shown when one appears. Two wake paths, because a
 ; single one proved unreliable: SHELLHOOK events (with a retry ladder, since Electron windows and
 ; title-matched windows only qualify seconds after their first event) and a cheap parked poll.
-usageMonitorAwayAfterMs := 300000
 usageMonitorIdleTier := ""                  ; current tier; "" while hidden
 usageMonitorParked := false                 ; hidden only because no tracked window is open
 usageMonitorParkRetryStep := 0              ; next index into the parked wake retry ladder
@@ -348,6 +348,8 @@ usageMonitorShellHookUnavailable := false   ; registration failed: never sleep o
 usageMonitorRawInputWakeActive := false     ; listening for the first input after going away
 usageMonitorRawInputUnavailable := false    ; registration failed: never enter away
 usageMonitorInputSeenTick := 0              ; when the raw-input wake last fired
+usageMonitorDisplayNotify := 0              ; display on/off notification handle; 0 = never enter away
+usageMonitorScreenOffTick := 0              ; when Windows reported the display off, else 0
 ; --- Settings window (release plan D5) -----------------------------------------------
 ; Per-provider choices from [Providers] in settings.ini (UsageMonitorLoadProviderPrefs):
 ; codex / claude / grok = auto | cli | firefox | off, addon = on | off (only with an add-on module).
@@ -454,6 +456,7 @@ ShowUsageMonitorPopup(automatic := false)
     UsageMonitorStartAnchorTracking()
     SetTimer, UsageMonitorFocusBorderCheck, 200
     UsageMonitorEnsureShellHook()
+    UsageMonitorEnsureDisplayNotify()
     ; A user open, a first open and a docked app coming back (unless a fetch started moments ago)
     ; fetch now, visibly. Other automatic opens (startup restore, an anchor change) reuse the snapshot.
     freshFetch := !automatic || !IsObject(usageMonitorLastSnapshot) || (wasParked && !UsageMonitorFetchedRecently())
@@ -1059,7 +1062,7 @@ UsageMonitorPopupIsActive()
 }
 
 ; Tiers in which the visible overlay keeps auto-refreshing, docked or floating: a docked popup
-; stays on screen while another app has focus, so its numbers must not freeze. Only away pauses it.
+; stays on screen while another app has focus, so its numbers must not freeze. Only away (display off) pauses it.
 UsageMonitorTierRefreshes(tier)
 {
     return (tier = "active" || tier = "hover" || tier = "background")
@@ -3826,7 +3829,7 @@ UsageMonitorSetIdleTier(tier)
         UsageMonitorSetRawInputWake(false)
 }
 
-; The tier the popup belongs in right now. Away wins, so a desk left with VS Code focused stops
+; The tier the popup belongs in right now. Away wins, so a dark screen with VS Code focused stops
 ; polling; otherwise focus decides, and a cursor resting on the popup keeps its hover effects live.
 UsageMonitorDesiredIdleTier()
 {
@@ -3834,8 +3837,7 @@ UsageMonitorDesiredIdleTier()
 
     if (usageMonitorDragInProgress)
         return "active"
-    if (!usageMonitorRawInputUnavailable && A_TimeIdle >= usageMonitorAwayAfterMs
-        && A_TickCount - usageMonitorInputSeenTick >= usageMonitorAwayAfterMs)
+    if (!usageMonitorRawInputUnavailable && UsageMonitorScreenIsOff())
         return "away"
     WinGet, activeHwnd, ID, A
     if (activeHwnd && (activeHwnd = usageMonitorHwnd || activeHwnd = usageMonitorResetsPanelHwnd))
@@ -3850,6 +3852,48 @@ UsageMonitorDesiredIdleTier()
     if (UsageMonitorCursorOverUncoveredPopup(activeHwnd))
         return "hover"
     return "background"
+}
+
+; True while the display is off and nothing has been touched since. Input switches a display back
+; on, so input after the off report means the screen is lit even if the "on" report was missed:
+; every doubt resolves to refreshing, never to frozen numbers on a lit screen.
+UsageMonitorScreenIsOff()
+{
+    global usageMonitorScreenOffTick, usageMonitorInputSeenTick
+
+    if (!usageMonitorScreenOffTick || usageMonitorInputSeenTick >= usageMonitorScreenOffTick)
+        return false
+    return (A_TimeIdle >= A_TickCount - usageMonitorScreenOffTick)
+}
+
+; Ask Windows to report the display switching off and on. It also sends the current state at once.
+; Registered once for the life of the script; if it fails, the popup just never enters away.
+UsageMonitorEnsureDisplayNotify()
+{
+    global usageMonitorDisplayNotify
+
+    if (usageMonitorDisplayNotify)
+        return
+    VarSetCapacity(guid, 16, 0)   ; GUID_SESSION_DISPLAY_STATUS
+    DllCall("ole32\CLSIDFromString", "WStr", "{2B84C20E-AD23-4DDF-93DB-05FFBD7EFCA5}", "Ptr", &guid)
+    OnMessage(0x0218, "UsageMonitorOnPowerBroadcast")   ; WM_POWERBROADCAST
+    usageMonitorDisplayNotify := DllCall("RegisterPowerSettingNotification", "Ptr", A_ScriptHwnd, "Ptr", &guid, "UInt", 0, "Ptr")
+    if (!usageMonitorDisplayNotify)
+        OnMessage(0x0218, "UsageMonitorOnPowerBroadcast", 0)
+}
+
+; Returns nothing, so a host's other power messages still reach DefWindowProc.
+UsageMonitorOnPowerBroadcast(wParam, lParam, msg, hwnd)
+{
+    global usageMonitorScreenOffTick, usageMonitorVisible
+
+    ; PBT_POWERSETTINGCHANGE; lParam -> POWERBROADCAST_SETTING: GUID, DWORD length, data
+    if (wParam != 0x8013 || !lParam || NumGet(lParam + 0, 0, "UInt") != 0x2B84C20E)
+        return
+    ; 0 off, 1 on, 2 dimmed (still readable)
+    usageMonitorScreenOffTick := NumGet(lParam + 0, 20, "UInt") ? 0 : A_TickCount
+    if (usageMonitorVisible)
+        SetTimer, UsageMonitorIdleWakeTimer, -50
 }
 
 ; True when the cursor is over the popup and the focused window is not covering that spot. The
@@ -6978,7 +7022,7 @@ UsageMonitorAutoRefreshTimer:
         return
     if (usageMonitorIdleTier = "background")
     {
-        ; No tracking tick runs in background, so this tick is what notices the user went away.
+        ; No tracking tick runs in background, so re-settle here in case a display report was missed.
         ; A tier change settles refresh itself (away stops it; the others resume it).
         UsageMonitorSetIdleTier(UsageMonitorDesiredIdleTier())
         if (usageMonitorIdleTier != "background")

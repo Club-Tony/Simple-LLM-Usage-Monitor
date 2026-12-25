@@ -91,8 +91,8 @@ theme=default
 ```
 
 `screen` mode never hides for lack of an app and keeps refreshing on the adaptive cadence while
-you are at the PC, whichever app has focus; after 5 minutes without input it stops until you
-return. `apps` mode is the docked behaviour described in the notes below. `/startup` on the
+the display is on, whichever app has focus; when the display switches off it stops until the
+screen is back. `apps` mode is the docked behaviour described in the notes below. `/startup` on the
 standalone's command line (used by its Start with Windows shortcut) reopens the popup only if it
 was open when the app last ran.
 
@@ -307,7 +307,7 @@ about. A provider set to `Off` in Settings is not read and not contacted at all.
 | Claude Desktop's `%APPDATA%\Claude\Local Storage\leveldb` | Only if the host sets `LLM_USAGE_CLAUDE_DESKTOP_LABEL=1` | Searched for an account email to label Claude when claude.ai gives none. |
 | `settings.ini` in the data folder | Start and each open | Your saved view, positions and settings. |
 
-While you are away from the PC, the popup asks Windows to tell it about your next keyboard or mouse input so
+While the display is off, the popup asks Windows to tell it about your next keyboard or mouse input so
 it can wake up. It never looks at what was typed, and it stops listening at the first input.
 
 ### What it writes
@@ -547,11 +547,12 @@ else installs nothing.
 - While the overlay is on screen it keeps refreshing on the adaptive 15-60 s cadence, whatever app has
   focus. Window tracking is what sleeps: with a tracked app or the popup focused it follows its anchor
   every 150 ms; with another app focused that tracking stops until Windows reports a window activating
-  or the cursor reaches the popup. After 5 minutes without keyboard or mouse input, or while hidden
-  waiting for an app, nothing runs at all until your next input or a tracked window appears. When the app
+  or the cursor reaches the popup. How long ago you last touched the PC does not matter, so the numbers
+  stay current while you watch an agent work. While the display is off, or the popup is hidden
+  waiting for an app, nothing is fetched until the screen is back on or a tracked window appears. When the app
   it docks to comes back from minimized (or reopens), the popup reappears and fetches fresh numbers at once,
   showing "Refreshing..." as it does when first opened. Otherwise a snapshot older than the cadence
-  refreshes once when you come back (from away, or to a tracked app); quick app switches reuse the
+  refreshes once when the display comes back on or you return to a tracked app; quick app switches reuse the
   existing schedule.
 - The full-view drag handle and mini-view body use a hand cursor on hover and a closed-hand cursor while dragging.
 - Full view stays readable while idle, then drops to about 90% transparent / 10% opaque when the mouse
